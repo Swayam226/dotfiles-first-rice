@@ -318,6 +318,10 @@ hl.bind(mainMod .. " + CTRL + down",
     hl.dsp.window.resize({ x = 0, y = 20, relative = true }),
     { repeating = true })
 
+-- Toggle true fullscreen for the focused window
+hl.bind(mainMod .. " + F",
+    hl.dsp.window.fullscreen({ action = "toggle", mode = "fullscreen" }))
+
 
 
 -- Switch workspaces with mainMod + [0-9]
