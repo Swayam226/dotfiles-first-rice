@@ -37,7 +37,7 @@ hl.monitor({
 
 -- Set programs that you use
 local terminal    = "kitty"
-local fileManager = "dolphin"
+local fileManager = "dolhpin"
 local menu        = "wofi --show drun"
 
 
@@ -294,6 +294,25 @@ hl.bind(mainMod .. " + SHIFT + left",  hl.dsp.window.move({ direction = "left" }
 hl.bind(mainMod .. " + SHIFT + right", hl.dsp.window.move({ direction = "right" }))
 hl.bind(mainMod .. " + SHIFT + up",    hl.dsp.window.move({ direction = "up" }))
 hl.bind(mainMod .. " + SHIFT + down",  hl.dsp.window.move({ direction = "down" }))
+
+-- Resize the focused window using Super + Ctrl + arrow keys
+hl.bind(mainMod .. " + CTRL + left",
+    hl.dsp.window.resize({ x = -20, y = 0, relative = true }),
+    { repeating = true })
+
+hl.bind(mainMod .. " + CTRL + right",
+    hl.dsp.window.resize({ x = 20, y = 0, relative = true }),
+    { repeating = true })
+
+hl.bind(mainMod .. " + CTRL + up",
+    hl.dsp.window.resize({ x = 0, y = -20, relative = true }),
+    { repeating = true })
+
+hl.bind(mainMod .. " + CTRL + down",
+    hl.dsp.window.resize({ x = 0, y = 20, relative = true }),
+    { repeating = true })
+
+
 
 -- Switch workspaces with mainMod + [0-9]
 -- Move active window to a workspace with mainMod + SHIFT + [0-9]
