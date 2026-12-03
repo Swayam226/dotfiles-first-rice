@@ -6,7 +6,7 @@
 
   "modules-left": ["hyprland/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["cpu", "memory", "network", "bluetooth", "custom/power",  "pulseaudio", "battery", "tray"],
+  "modules-right": ["cpu", "memory", "network", "bluetooth", "power-profiles-daemon",  "pulseaudio", "battery", "tray"],
 
   "hyprland/workspaces": {
     "format": "{name}",
@@ -40,6 +40,11 @@
     "format": "BT {status}",
     "format-connected": "BT {num_connections}",
     "format-disabled": "BT off"
+  },
+
+  "power-profiles-daemon": {
+    "format": "PWR {profile}",
+    "tooltip-format": "Power profile: {profile}"
   },
 
   "pulseaudio": {
