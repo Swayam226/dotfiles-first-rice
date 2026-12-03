@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+wallpapers = Path.home() / "Pictures/Wallpapers"
+config = Path.home() / "Projects/first-ever-rice/configs/hypr/hyprpaper.conf"
+
+if len(sys.argv) != 2:
+    sys.exit("Usage: set-wallpaper <image-filename>")
+
+image = (wallpapers / sys.argv[1]).resolve()
+
+if (
+    not image.is_file()
+    or not image.is_relative_to(wallpapers.resolve())
+    or image.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}
+    or "," in str(image)
+):
+    sys.exit("Invalid wallpaper file")
+
+# Change the running wallpaper first.
+subprocess.run(
+    ["hyprctl", "hyprpaper", "wallpaper", f"eDP-1, {image}, cover"],
+    check=True,
+)
+
+# Save the same selection for the next login.
+content = config.read_text()
+updated, count = re.subn(
+    r"(?m)^(\s*path\s*=\s*).*$",
+    lambda match: match.group(1) + str(image),
+    content,
+)
+
+if count != 1:
+    sys.exit("Expected exactly one wallpaper path in hyprpaper.conf")
+
+config.write_text(updated)
+print(f"Wallpaper set: {image.name}")
