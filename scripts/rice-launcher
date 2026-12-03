@@ -62,7 +62,7 @@ def get_apps():
 def main():
     entries = []
 
-    # Running windows appear individually.
+        # Running windows appear individually.
     for window in get_windows():
         address = window.get("address", "")
         if not address.startswith("0x"):
@@ -72,12 +72,21 @@ def main():
         app_class = window.get("class", "Unknown")
         workspace = window.get("workspace", {}).get("id", "?")
 
-        label = f"{app_class} | {title} | workspace {workspace} | {address}"
+        label = f"{app_class} — {title} [WS {workspace}]"
+
+        # Distinguish windows with identical titles.
+        original = label
+        counter = 2
+
+        while any(existing[0] == label for existing in entries):
+            label = f"{original} ({counter})"
+            counter += 1
+
         entries.append((label, "window", address))
 
     # Installed applications join the same result list.
     for name, desktop in get_apps():
-        label = f"{name} | Launch application | {desktop.name}"
+        label = f"{name} —  Launch application"
         entries.append((label, "app", str(desktop)))
 
     if not entries:
