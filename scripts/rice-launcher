@@ -3,6 +3,7 @@ import configparser
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -59,6 +60,57 @@ def get_apps():
     return sorted(apps.values(), key=lambda item: item[0].lower())
 
 
+# Local usage history, deliberately excluded from Git.
+STATE_DIR = Path(
+    os.environ.get(
+        "XDG_STATE_HOME",
+        str(Path.home() / ".local/state")
+    )
+) / "rice-launcher"
+
+HISTORY_FILE = STATE_DIR / "history.json"
+
+
+def load_history():
+    try:
+        data = json.loads(HISTORY_FILE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, OSError, ValueError):
+        return {}
+
+
+def entry_key(entry):
+    label, kind, target = entry
+
+    if kind == "app":
+        return "app:" + target
+
+    # A window's memory doesn't depend on its changing address.
+    return "window:" + label.split(" [WS ")[0]
+
+
+def record_selection(history, entry):
+    key = entry_key(entry)
+    previous = history.get(key, {})
+
+    history[key] = {
+        "count": previous.get("count", 0) + 1,
+        "last_used": time.time(),
+    }
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.write_text(json.dumps(history, indent=2))
+
+
+def usage_score(history, entry):
+    info = history.get(entry_key(entry), {})
+    count = info.get("count", 0)
+    last_used = info.get("last_used", 0)
+
+    # Frequency first, recency to break ties.
+    return (count, last_used)
+
+
 def main():
     entries = []
 
@@ -91,6 +143,13 @@ def main():
 
     if not entries:
         return
+
+    history = load_history()
+
+    entries.sort(
+        key=lambda entry: usage_score(history, entry),
+        reverse=True,
+    )
 
     labels = [entry[0] for entry in entries]
 
@@ -130,6 +189,7 @@ def main():
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
+        record_selection(history, (label, kind, target))
         return
 
 
