@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+wallpaper_dir="$HOME/Pictures/Wallpapers"
+scripts_dir="$HOME/Projects/first-ever-rice/scripts"
+
+# Find images recursively, including nested folders.
+mapfile -d '' -t wallpapers < <(
+    find "$wallpaper_dir" -type f \
+        \( -iname '*.png' -o -iname '*.jpg' \
+        -o -iname '*.jpeg' -o -iname '*.webp' \) \
+        -printf '%P\0' | sort -z
+)
+
+if (( ${#wallpapers[@]} == 0 )); then
+    echo "No wallpapers found in $wallpaper_dir" >&2
+    exit 1
+fi
+
+selection=$(
+    printf '%s\n' "${wallpapers[@]}" |
+        wofi --show dmenu --prompt "Wallpaper" --insensitive
+) || exit 0
+
+[[ -n "$selection" ]] || exit 0
+
+# Accept only an image from the generated list.
+for name in "${wallpapers[@]}"; do
+    if [[ "$name" == "$selection" ]]; then
+        exec "$scripts_dir/set-wallpaper" "$name"
+    fi
+done
+
+echo "Invalid wallpaper selection" >&2
+exit 1
