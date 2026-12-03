@@ -6,7 +6,7 @@
 
   "modules-left": ["hyprland/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["cpu", "memory", "network", "bluetooth", "power-profiles-daemon",  "pulseaudio", "battery", "tray"],
+  "modules-right": ["custom/notification", "cpu", "memory", "network", "bluetooth", "power-profiles-daemon",  "pulseaudio", "battery", "tray"],
 
   "hyprland/workspaces": {
     "format": "{name}",
@@ -17,6 +17,15 @@
   "clock": {
     "format": "{:%a %d %b  %H:%M}",
     "tooltip-format": "{:%A, %d %B %Y}"
+  },
+
+    "custom/notification": {
+    "format": "NOTIF {0}",
+    "return-type": "json",
+    "exec": "swaync-client -swb",
+    "on-click": "swaync-client -t -sw",
+    "on-click-right": "swaync-client -d -sw",
+    "tooltip": true
   },
 
   "cpu": {

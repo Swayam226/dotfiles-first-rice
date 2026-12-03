@@ -23,6 +23,7 @@ window#waybar {
 }
 
 #clock,
+#custom-notification,
 #cpu,
 #memory,
 #network,
