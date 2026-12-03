@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import json
+import re
+import threading
 import os
 import subprocess
 import tempfile
@@ -18,6 +20,23 @@ gi.require_version("Gtk4LayerShell", "1.0")
 
 from gi.repository import Gtk, GLib, Gdk, Gio, Pango
 from gi.repository import Gtk4LayerShell as LayerShell
+
+
+# File results are queried only when the user types at least two characters.
+FILE_QUERY_DELAY_MS = 180
+FILE_INDEX_LIMIT = 1500
+FILE_RESULT_LIMIT = 100
+FILE_FOLDERS = (
+    "Documents", "Downloads", "Projects", "Pictures",
+    "Music", "Videos", "Desktop",
+)
+FILE_ROOTS = [Path.home() / name for name in FILE_FOLDERS]
+FILE_ROOTS.append(Path("/mnt/my-space"))
+EXCLUDED_PARTS = {
+    ".git", ".cache", ".local", "node_modules", "__pycache__",
+    "SteamLibrary", "$RECYCLE.BIN", "System Volume Information",
+    ".venv", "venv", "target", "build", "dist",
+}
 
 
 HISTORY_PATH = (
@@ -45,6 +64,8 @@ def load_history():
 
 
 def history_key(entry):
+    if entry["type"] in ("file", "directory"):
+        return "path:" + entry["path"]
     if entry["type"] == "app":
         return "app:" + entry["app_id"].casefold()
     return "window:" + entry["name"].casefold()
@@ -64,7 +85,7 @@ def history_score(history, entry):
             "app:" + entry["name"].casefold(),
             entry["app_id"],
         ))
-    else:
+    elif entry["type"] == "window":
         alternatives.extend((
             "window:" + entry["address"],
             "window:" + entry["name"],
@@ -179,6 +200,151 @@ def get_apps():
     return entries
 
 
+
+def get_top_level_paths():
+    """Expose folder roots and immediate children missing from locate searches.
+
+    This intentionally does not recursively index / or hidden system files.
+    Deeper personal files still come from the existing on-demand plocate search.
+    """
+    home = Path.home()
+    paths = [Path("/"), home, Path("/mnt/my-space")]
+
+    for parent in (home, Path("/")):
+        try:
+            paths.extend(parent.iterdir())
+        except OSError as error:
+            print(f"Could not list {parent}: {error}", flush=True)
+
+    entries = []
+    seen = set()
+    for path in paths:
+        path_str = str(path)
+        if path_str in seen:
+            continue
+        seen.add(path_str)
+
+        # Omit clutter, but allow useful hidden home directories such as .config.
+        if path.name in EXCLUDED_PARTS:
+            continue
+        try:
+            if not path.exists():
+                continue
+            is_dir = path.is_dir()
+        except OSError:
+            continue
+
+        if path == Path("/"):
+            name, label = "Root", "Root/ — /"
+        elif path == home:
+            name, label = "Home", "Home/ — ~/"
+        else:
+            name = path.name
+            location = "~/" + name if path.parent == home else path_str
+            label = f"{name}{'/' if is_dir else ''} — {location}"
+
+        entries.append({
+            "type": "directory" if is_dir else "file",
+            "name": name,
+            "label": label,
+            "path": path_str,
+        })
+
+    return entries
+
+
+def find_files(query):
+    """Find filenames using plocate, with a scoped-regex fallback.
+
+    Called only in a worker. The normal fast search is basename-only; the
+    fallback searches eligible roots if the global limit masked results.
+    """
+    roots = [root for root in FILE_ROOTS if root.is_dir()]
+    if not roots:
+        print("File search: no configured roots exist", flush=True)
+        return []
+
+    # Keep the simple, indexed basename search fast for most queries.
+    commands = [[
+        "locate", "-i", "-0", "-b", "-l", "12000", "--", query,
+    ]]
+    # Scope in the expression before applying -l, so huge global matches
+    # (e.g. software icons containing 'pdf') cannot consume the limit.
+    root_regex = "^(" + "|".join(re.escape(str(root)) for root in roots) + ")/"
+    name_regex = "([^/]+/)*[^/]*" + re.escape(query) + "[^/]*$"
+    commands.append([
+        "locate", "-i", "-0", "-l", "3000", "--regex",
+        root_regex + name_regex,
+    ])
+
+    matches = []
+    used = set()
+
+    def accept(path):
+        if path in used:
+            return
+        used.add(path)
+        candidate = Path(path)
+        root = next((r for r in roots if candidate.is_relative_to(r)), None)
+        if root is None:
+            return
+        relative = candidate.relative_to(root)
+        parts = relative.parts
+        if not parts:
+            return
+        if any(part.startswith(".") or part in EXCLUDED_PARTS for part in parts):
+            return
+        # Only filename matches count; never match merely because the parent
+        # directory has the query in its name.
+        if query.casefold() not in candidate.name.casefold():
+            return
+        if not candidate.exists():
+            return
+
+        is_dir = candidate.is_dir()
+        display_path = (
+            "~/" + str(candidate.relative_to(Path.home()))
+            if candidate.is_relative_to(Path.home()) else path
+        )
+        matches.append({
+            "type": "directory" if is_dir else "file",
+            "name": candidate.name,
+            "path": path,
+            "label": f"{candidate.name}{'/' if is_dir else ''} — {display_path}",
+        })
+
+    for n, command in enumerate(commands):
+        if len(matches) >= FILE_RESULT_LIMIT:
+            break
+        try:
+            result = subprocess.run(
+                command, capture_output=True, timeout=4, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"File search command {n + 1} failed: {error}", flush=True)
+            continue
+
+        if result.returncode not in (0, 1):
+            print(
+                f"File search command {n + 1} error: "
+                + result.stderr.decode(errors="replace").strip(),
+                flush=True,
+            )
+            continue
+        raw_hits = [raw for raw in result.stdout.split(b"\0") if raw]
+        for raw in raw_hits:
+            accept(raw.decode(errors="surrogateescape"))
+            if len(matches) >= FILE_RESULT_LIMIT:
+                break
+        print(
+            f"File search '{query}': method {n + 1}, "
+            f"{len(raw_hits)} indexed hits, {len(matches)} usable results",
+            flush=True,
+        )
+
+    return matches
+
+
 class RiceLauncher(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="dev.rice.Launcher")
@@ -187,6 +353,10 @@ class RiceLauncher(Gtk.Application):
         self.selected_index = 0
         self.acting = False
         self.history, self.original_history = load_history()
+        self.file_entries = []
+        self.file_query = ""
+        self.file_generation = 0
+        self.file_timer = None
 
     def do_activate(self):
         self.window = Gtk.Window(application=self)
@@ -233,7 +403,7 @@ class RiceLauncher(Gtk.Application):
         keys.connect("key-pressed", self.on_key_pressed)
         self.search.add_controller(keys)
 
-        self.entries = get_windows() + get_apps()
+        self.entries = get_windows() + get_apps() + get_top_level_paths()
         self.update_results("")
 
         self.window.present()
@@ -241,26 +411,28 @@ class RiceLauncher(Gtk.Application):
 
     def update_results(self, query):
         query = query.casefold().strip()
+        candidates = self.entries + (
+            self.file_entries if query == self.file_query else []
+        )
 
         if query:
-            matches = [
-                entry for entry in self.entries
-                if query in entry["label"].casefold()
-            ]
+            matches = [entry for entry in candidates
+                       if query in entry["name"].casefold()
+                       or (entry["type"] == "window"
+                           and query in entry["label"].casefold())]
 
             def rank(entry):
                 name = entry["name"].casefold()
                 count, last = history_score(self.history, entry)
                 return (
-                    0 if name.startswith(query) else 1,
+                    0 if name == query else 1 if name.startswith(query) else 2,
                     -count, -last,
                     0 if entry["type"] == "window" else 1,
-                    name,
+                    len(name), name,
                 )
 
             matches.sort(key=rank)
         else:
-            # One mixed list, ranked by actual usage instead of fixed sections.
             matches = list(self.entries)
             matches.sort(key=lambda entry: (
                 -history_score(self.history, entry)[0],
@@ -270,7 +442,6 @@ class RiceLauncher(Gtk.Application):
             ))
 
         matches = matches[:12]
-
         self.visible_entries = matches
         self.selected_index = 0
         self.results.remove_all()
@@ -291,9 +462,31 @@ class RiceLauncher(Gtk.Application):
 
         self.select_index(0)
 
-        # Keep the insertion point and typed query intact.
         if self.search.get_root() is not None:
             self.search.grab_focus_without_selecting()
+
+    def start_file_search(self, generation, query):
+        self.file_timer = None
+        if generation == self.file_generation and not self.acting:
+            worker = threading.Thread(
+                target=self.file_search_worker,
+                args=(generation, query),
+                daemon=True,
+            )
+            worker.start()
+        return GLib.SOURCE_REMOVE
+
+    def file_search_worker(self, generation, query):
+        matches = find_files(query)
+        GLib.idle_add(self.receive_file_results, generation, query, matches)
+
+    def receive_file_results(self, generation, query, matches):
+        if generation == self.file_generation and not self.acting:
+            if query == self.search.get_text().strip():
+                self.file_query = query.casefold()
+                self.file_entries = matches
+                self.update_results(query)
+        return GLib.SOURCE_REMOVE
 
     def select_index(self, index):
         if not self.visible_entries:
@@ -328,7 +521,23 @@ class RiceLauncher(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def on_search_changed(self, entry):
-        self.update_results(entry.get_text())
+        query = entry.get_text().strip()
+        self.file_generation += 1
+        if self.file_timer is not None:
+            GLib.source_remove(self.file_timer)
+            self.file_timer = None
+        self.file_entries = []
+        self.file_query = ""
+        self.update_results(query)
+
+        # One character would produce too many file matches.
+        if len(query) >= 2:
+            self.file_timer = GLib.timeout_add(
+                FILE_QUERY_DELAY_MS,
+                self.start_file_search,
+                self.file_generation,
+                query,
+            )
 
     def on_key_pressed(self, controller, keyval, keycode, state):
         if keyval == Gdk.KEY_Escape:
@@ -388,6 +597,12 @@ class RiceLauncher(Gtk.Application):
                 if result.stdout.strip().lower() != "ok":
                     raise RuntimeError("Hyprland did not confirm focus")
 
+            elif entry["type"] in ("file", "directory"):
+                uri = Gio.File.new_for_path(entry["path"]).get_uri()
+                if not Gio.AppInfo.launch_default_for_uri(uri, None):
+                    raise RuntimeError("GIO could not open the selected path")
+                print("Path opened:", entry["path"], flush=True)
+
             elif entry["type"] == "app":
                 if not entry["app"].launch([], None):
                     raise RuntimeError("GIO did not launch the application")
@@ -404,5 +619,20 @@ class RiceLauncher(Gtk.Application):
 
 
 if __name__ == "__main__":
-    app = RiceLauncher()
-    app.run()
+    import sys
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
+        for entry in get_top_level_paths():
+            print(entry["label"])
+    elif len(sys.argv) >= 3 and sys.argv[1] == "--check-files":
+        query = " ".join(sys.argv[2:]).strip()
+        print("File search roots:", flush=True)
+        for root in FILE_ROOTS:
+            print(f"  {root}: {'exists' if root.is_dir() else 'missing'}")
+        entries = find_files(query)
+        print(f"Usable results: {len(entries)}", flush=True)
+        for entry in entries[:20]:
+            print(entry["label"])
+    else:
+        app = RiceLauncher()
+        app.run()
