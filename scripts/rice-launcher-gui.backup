@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+# import gi
+#!/usr/bin/env python3
+from ctypes import CDLL
+
+# Load layer-shell before GTK initializes Wayland.
+CDLL("libgtk4-layer-shell.so.0")
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+
+from gi.repository import Gtk, GLib, Gdk, Gtk4LayerShell as LayerShell
+
+
+class RiceLauncher(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.rice.Launcher")
+
+    def do_activate(self):
+        window = Gtk.Window(application=self)
+        window.set_title("Rice Launcher")
+        window.set_default_size(650, 260)
+        window.set_decorated(False)
+
+        # Centered Wayland overlay, not a tiled window.
+        LayerShell.init_for_window(window)
+        LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(
+            window, LayerShell.KeyboardMode.EXCLUSIVE
+        )
+        LayerShell.set_exclusive_zone(window, 0)
+
+        layout = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=16
+        )
+        layout.set_margin_top(24)
+        layout.set_margin_bottom(24)
+        layout.set_margin_start(24)
+        layout.set_margin_end(24)
+
+        search = Gtk.SearchEntry()
+        search.set_placeholder_text("Search anything...")
+        search.connect("search-changed", self.on_search_changed)
+        search.connect("stop-search", lambda *_: window.close())
+
+        self.status = Gtk.Label(
+            label="Launcher overlay ready"
+        )
+        self.status.set_xalign(0)
+
+        layout.append(search)
+        layout.append(self.status)
+        window.set_child(layout)
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.on_key_pressed, window)
+        window.add_controller(keys)
+
+        window.present()
+        GLib.idle_add(search.grab_focus)
+
+    def on_key_pressed(self, controller, keyval, keycode, state, window):
+        if keyval == Gdk.KEY_Escape:
+            window.close()
+            self.quit()
+            return True
+        return False
+
+    def on_search_changed(self, entry):
+        query = entry.get_text().strip()
+
+        if query:
+            self.status.set_text(f"Query: {query}")
+        else:
+            self.status.set_text("Launcher overlay ready")
+
+
+app = RiceLauncher()
+app.run()

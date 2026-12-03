@@ -1,0 +1,315 @@
+
+#!/usr/bin/env python3
+
+import json
+import subprocess
+from ctypes import CDLL
+
+# Load before GTK initializes.
+CDLL("libgtk4-layer-shell.so.0")
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+
+from gi.repository import Gtk, GLib, Gdk, Pango
+from gi.repository import Gtk4LayerShell as LayerShell
+
+
+def get_windows():
+    result = subprocess.run(
+        ["hyprctl", "clients", "-j"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    entries = []
+
+    for window in json.loads(result.stdout):
+        address = window.get("address", "")
+
+        if not address.startswith("0x"):
+            continue
+
+        app_class = window.get("class") or "Unknown"
+        title = " ".join(
+            (window.get("title") or "").split()
+        )[:100]
+
+        workspace = (
+            window.get("workspace") or {}
+        ).get("id", "?")
+
+        label = f"{app_class} — {title} [WS {workspace}]"
+        entries.append((label, address))
+
+    return entries
+
+
+class RiceLauncher(Gtk.Application):
+    def __init__(self):
+        super().__init__(
+            application_id="dev.rice.Launcher"
+        )
+
+        self.window_entries = []
+        self.visible_addresses = []
+        self.switching = False
+
+    def do_activate(self):
+        self.window = Gtk.Window(application=self)
+        self.window.set_title("Rice Launcher")
+        self.window.set_default_size(650, 260)
+        self.window.set_decorated(False)
+
+        LayerShell.init_for_window(self.window)
+        LayerShell.set_layer(
+            self.window,
+            LayerShell.Layer.OVERLAY
+        )
+        LayerShell.set_keyboard_mode(
+            self.window,
+            LayerShell.KeyboardMode.EXCLUSIVE
+        )
+        LayerShell.set_exclusive_zone(self.window, 0)
+
+        layout = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12
+        )
+
+        layout.set_margin_top(20)
+        layout.set_margin_bottom(20)
+        layout.set_margin_start(20)
+        layout.set_margin_end(20)
+
+        self.search = Gtk.Entry()
+        self.search.set_placeholder_text(
+            "Search anything..."
+        )
+
+        self.search.connect(
+            "changed",
+            self.on_search_changed
+        )
+        self.search.connect(
+            "activate",
+            self.activate_selected
+        )
+
+        layout.append(self.search)
+
+        self.results = Gtk.ListBox()
+        self.results.set_selection_mode(
+            Gtk.SelectionMode.SINGLE
+        )
+        self.results.set_activate_on_single_click(True)
+        self.results.connect(
+            "row-activated",
+            self.activate_row
+        )
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_min_content_height(180)
+        scroller.set_max_content_height(300)
+        scroller.set_child(self.results)
+
+        layout.append(scroller)
+        self.window.set_child(layout)
+
+        # Capture navigation directly from the search field.
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(
+            Gtk.PropagationPhase.CAPTURE
+        )
+        keys.connect(
+            "key-pressed",
+            self.on_key_pressed
+        )
+        self.search.add_controller(keys)
+
+        self.window_entries = get_windows()
+        self.update_results("")
+
+        self.window.present()
+        GLib.idle_add(self.search.grab_focus)
+
+    def update_results(self, query):
+        self.results.remove_all()
+
+        matches = [
+            (label, address)
+            for label, address in self.window_entries
+            if query.casefold() in label.casefold()
+        ][:12]
+
+        self.visible_addresses = [
+            address for _, address in matches
+        ]
+
+        for label, _ in matches:
+            row = Gtk.ListBoxRow()
+
+            text = Gtk.Label(label=label)
+            text.set_xalign(0)
+            text.set_ellipsize(
+                Pango.EllipsizeMode.END
+            )
+
+            text.set_margin_top(8)
+            text.set_margin_bottom(8)
+            text.set_margin_start(8)
+            text.set_margin_end(8)
+
+            row.set_child(text)
+            self.results.append(row)
+
+        first = self.results.get_row_at_index(0)
+
+        if first is not None:
+            self.results.select_row(first)
+
+    def on_search_changed(self, entry):
+        self.update_results(
+            entry.get_text().strip()
+        )
+
+    def activate_selected(self, *_):
+        row = self.results.get_selected_row()
+
+        if row is not None:
+            self.activate_row(self.results, row)
+
+    def on_key_pressed(
+        self,
+        controller,
+        keyval,
+        keycode,
+        state
+    ):
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+
+        if keyval in (Gdk.KEY_Down, Gdk.KEY_Up):
+            total = len(self.visible_addresses)
+
+            if total == 0:
+                return True
+
+            current = self.results.get_selected_row()
+
+            index = (
+                current.get_index()
+                if current is not None
+                else 0
+            )
+
+            if keyval == Gdk.KEY_Down:
+                index = min(index + 1, total - 1)
+            else:
+                index = max(index - 1, 0)
+
+            row = self.results.get_row_at_index(index)
+
+            if row is not None:
+                self.results.select_row(row)
+
+            return True
+
+        if keyval in (
+            Gdk.KEY_Return,
+            Gdk.KEY_KP_Enter
+        ):
+            self.activate_selected()
+            return True
+
+        return False
+
+    def activate_row(self, listbox, row):
+        if self.switching:
+            return
+
+        index = row.get_index()
+
+        if not 0 <= index < len(self.visible_addresses):
+            return
+
+        address = self.visible_addresses[index]
+        self.switching = True
+
+        print(
+            f"Selected window: {address}",
+            flush=True
+        )
+
+        # Keep the app alive while its window is hidden.
+        self.hold()
+
+        # Remove the exclusive-focus overlay FIRST.
+        self.window.hide()
+
+        # Let the compositor process the unmap before focusing.
+        GLib.timeout_add(
+            120,
+            self.finish_switch,
+            address
+        )
+
+    def finish_switch(self, address):
+        expression = (
+            "hl.dsp.focus({ window = "
+            + json.dumps("address:" + address)
+            + " })"
+        )
+
+        try:
+            result = subprocess.run(
+                ["hyprctl", "dispatch", expression],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+
+            print(
+                f"Hyprland: {result.stdout.strip()}",
+                flush=True
+            )
+
+            # Report the actual active window, not just "ok".
+            active = subprocess.run(
+                ["hyprctl", "activewindow", "-j"],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+
+            active_address = json.loads(
+                active.stdout
+            ).get("address")
+
+            print(
+                f"Active window: {active_address}",
+                flush=True
+            )
+
+        except (
+            subprocess.CalledProcessError,
+            json.JSONDecodeError
+        ) as error:
+            print(
+                f"Window switch failed: {error}",
+                flush=True
+            )
+
+        finally:
+            self.quit()
+
+        return GLib.SOURCE_REMOVE
+
+
+if __name__ == "__main__":
+    app = RiceLauncher()
+    app.run()
