@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-# import gi
-#!/usr/bin/env python3
+
+import json
+import subprocess
 from ctypes import CDLL
 
-# Load layer-shell before GTK initializes Wayland.
+# Layer shell needs to load before GTK initializes.
 CDLL("libgtk4-layer-shell.so.0")
 
 import gi
@@ -11,73 +12,279 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
 
-from gi.repository import Gtk, GLib, Gdk, Gtk4LayerShell as LayerShell
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+from gi.repository import Gtk4LayerShell as LayerShell
+
+
+def get_windows():
+    result = subprocess.run(
+        ["hyprctl", "clients", "-j"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    entries = []
+
+    for window in json.loads(result.stdout):
+        address = window.get("address", "")
+        if not address.startswith("0x"):
+            continue
+
+        app_class = window.get("class") or "Unknown"
+        title = " ".join((window.get("title") or "").split())[:100]
+        workspace = (window.get("workspace") or {}).get("id", "?")
+
+        entries.append({
+            "type": "window",
+            "label": f"{app_class} — {title} [WS {workspace}]",
+            "name": app_class,
+            "address": address,
+        })
+
+    return entries
+
+
+def get_apps():
+    entries = []
+    seen = set()
+
+    for app in Gio.AppInfo.get_all():
+        if not app.should_show():
+            continue
+
+        name = app.get_display_name() or app.get_name()
+        identity = app.get_id() or name
+        if not name or identity in seen:
+            continue
+
+        seen.add(identity)
+        entries.append({
+            "type": "app",
+            "label": f"{name} — Launch application",
+            "name": name,
+            "app": app,
+        })
+
+    return entries
 
 
 class RiceLauncher(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="dev.rice.Launcher")
+        self.entries = []
+        self.visible_entries = []
+        self.selected_index = 0
+        self.acting = False
 
     def do_activate(self):
-        window = Gtk.Window(application=self)
-        window.set_title("Rice Launcher")
-        window.set_default_size(650, 260)
-        window.set_decorated(False)
+        self.window = Gtk.Window(application=self)
+        self.window.set_title("Rice Launcher")
+        self.window.set_default_size(650, 260)
+        self.window.set_decorated(False)
 
-        # Centered Wayland overlay, not a tiled window.
-        LayerShell.init_for_window(window)
-        LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+        LayerShell.init_for_window(self.window)
+        LayerShell.set_layer(self.window, LayerShell.Layer.OVERLAY)
         LayerShell.set_keyboard_mode(
-            window, LayerShell.KeyboardMode.EXCLUSIVE
+            self.window, LayerShell.KeyboardMode.EXCLUSIVE
         )
-        LayerShell.set_exclusive_zone(window, 0)
+        LayerShell.set_exclusive_zone(self.window, 0)
 
-        layout = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL,
-            spacing=16
-        )
-        layout.set_margin_top(24)
-        layout.set_margin_bottom(24)
-        layout.set_margin_start(24)
-        layout.set_margin_end(24)
+        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        layout.set_margin_top(20)
+        layout.set_margin_bottom(20)
+        layout.set_margin_start(20)
+        layout.set_margin_end(20)
 
-        search = Gtk.SearchEntry()
-        search.set_placeholder_text("Search anything...")
-        search.connect("search-changed", self.on_search_changed)
-        search.connect("stop-search", lambda *_: window.close())
+        self.search = Gtk.Entry()
+        self.search.set_placeholder_text("Search anything...")
+        self.search.connect("changed", self.on_search_changed)
+        self.search.connect("activate", self.activate_selected)
+        layout.append(self.search)
 
-        self.status = Gtk.Label(
-            label="Launcher overlay ready"
-        )
-        self.status.set_xalign(0)
+        self.results = Gtk.ListBox()
+        self.results.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.results.set_activate_on_single_click(True)
 
-        layout.append(search)
-        layout.append(self.status)
-        window.set_child(layout)
+        # Selection is driven by arrows; keyboard focus stays on the entry.
+        self.results.set_focusable(False)
+        self.results.connect("row-activated", self.activate_row)
+
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_min_content_height(180)
+        self.scroller.set_max_content_height(300)
+        self.scroller.set_child(self.results)
+        layout.append(self.scroller)
+        self.window.set_child(layout)
 
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        keys.connect("key-pressed", self.on_key_pressed, window)
-        window.add_controller(keys)
+        keys.connect("key-pressed", self.on_key_pressed)
+        self.search.add_controller(keys)
 
-        window.present()
-        GLib.idle_add(search.grab_focus)
+        self.entries = get_windows() + get_apps()
+        self.update_results("")
 
-    def on_key_pressed(self, controller, keyval, keycode, state, window):
-        if keyval == Gdk.KEY_Escape:
-            window.close()
-            self.quit()
-            return True
-        return False
+        self.window.present()
+        GLib.idle_add(self.search.grab_focus_without_selecting)
 
-    def on_search_changed(self, entry):
-        query = entry.get_text().strip()
+    def update_results(self, query):
+        query = query.casefold().strip()
 
         if query:
-            self.status.set_text(f"Query: {query}")
+            matches = [
+                entry for entry in self.entries
+                if query in entry["label"].casefold()
+            ]
+
+            def rank(entry):
+                name = entry["name"].casefold()
+                return (
+                    0 if name.startswith(query) else 1,
+                    0 if entry["type"] == "window" else 1,
+                    name,
+                )
+
+            matches.sort(key=rank)
+            matches = matches[:12]
         else:
-            self.status.set_text("Launcher overlay ready")
+            windows = [
+                entry for entry in self.entries
+                if entry["type"] == "window"
+            ][:6]
+            apps = sorted(
+                (entry for entry in self.entries if entry["type"] == "app"),
+                key=lambda entry: entry["name"].casefold(),
+            )[:6]
+            matches = windows + apps
+
+        self.visible_entries = matches
+        self.selected_index = 0
+        self.results.remove_all()
+
+        for entry in matches:
+            row = Gtk.ListBoxRow()
+            row.set_focusable(False)
+
+            label = Gtk.Label(label=entry["label"])
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_margin_top(8)
+            label.set_margin_bottom(8)
+            label.set_margin_start(8)
+            label.set_margin_end(8)
+            row.set_child(label)
+            self.results.append(row)
+
+        self.select_index(0)
+
+        # Keep the insertion point and typed query intact.
+        if self.search.get_root() is not None:
+            self.search.grab_focus_without_selecting()
+
+    def select_index(self, index):
+        if not self.visible_entries:
+            self.selected_index = 0
+            return
+
+        self.selected_index = max(
+            0, min(index, len(self.visible_entries) - 1)
+        )
+
+        row = self.results.get_row_at_index(self.selected_index)
+        if row is not None:
+            self.results.select_row(row)
+            # Adjust after GTK has allocated the selected row's position.
+            GLib.idle_add(self.scroll_to_selected)
+
+        if self.search.get_root() is not None:
+            self.search.grab_focus_without_selecting()
+
+    def scroll_to_selected(self):
+        row = self.results.get_row_at_index(self.selected_index)
+        if row is None or not row.get_mapped():
+            return GLib.SOURCE_REMOVE
+
+        success, bounds = row.compute_bounds(self.results)
+        if success:
+            top = bounds.get_y()
+            bottom = top + bounds.get_height()
+            adjustment = self.scroller.get_vadjustment()
+            adjustment.clamp_page(top, bottom)
+
+        return GLib.SOURCE_REMOVE
+
+    def on_search_changed(self, entry):
+        self.update_results(entry.get_text())
+
+    def on_key_pressed(self, controller, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+
+        if keyval == Gdk.KEY_Down:
+            self.select_index(self.selected_index + 1)
+            return True
+
+        if keyval == Gdk.KEY_Up:
+            self.select_index(self.selected_index - 1)
+            return True
+
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.activate_selected()
+            return True
+
+        return False
+
+    def activate_selected(self, *_):
+        if self.visible_entries:
+            self.start_action(self.visible_entries[self.selected_index])
+
+    def activate_row(self, listbox, row):
+        index = row.get_index()
+        if 0 <= index < len(self.visible_entries):
+            self.start_action(self.visible_entries[index])
+
+    def start_action(self, entry):
+        if self.acting:
+            return
+
+        self.acting = True
+        self.hold()
+
+        # Release the exclusive-focus overlay before switching/launching.
+        self.window.set_visible(False)
+        GLib.timeout_add(120, self.finish_action, entry)
+
+    def finish_action(self, entry):
+        try:
+            if entry["type"] == "window":
+                address = entry["address"]
+                expression = (
+                    "hl.dsp.focus({ window = "
+                    + json.dumps("address:" + address)
+                    + " })"
+                )
+                result = subprocess.run(
+                    ["hyprctl", "dispatch", expression],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                print("Window focus:", result.stdout.strip(), flush=True)
+
+            elif entry["type"] == "app":
+                entry["app"].launch([], None)
+                print("Application launched:", entry["name"], flush=True)
+
+        except (subprocess.CalledProcessError, GLib.Error) as error:
+            print("Launcher action failed:", error, flush=True)
+        finally:
+            self.quit()
+
+        return GLib.SOURCE_REMOVE
 
 
-app = RiceLauncher()
-app.run()
+if __name__ == "__main__":
+    app = RiceLauncher()
+    app.run()
