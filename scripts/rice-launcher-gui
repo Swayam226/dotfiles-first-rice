@@ -345,6 +345,42 @@ def find_files(query):
     return matches
 
 
+def match_quality(entry, query):
+    """Lower is better: exact, prefix, word start, then substring.
+
+    Name matches outrank window-title-only matches. All comparisons are
+    case-insensitive and do not inspect file contents.
+    """
+    name = entry["name"].casefold()
+    if name == query:
+        return 0
+    if name.startswith(query):
+        return 1
+    if re.search(r"(?<!\w)" + re.escape(query), name):
+        return 2
+    if query in name:
+        return 3
+    # Window titles remain searchable even when the class doesn't match.
+    if entry["type"] == "window" and query in entry["label"].casefold():
+        return 4
+    return None
+
+
+def rank_result(entry, query, history):
+    """Rank one mixed list; history breaks ties within relevance tiers."""
+    count, last = history_score(history, entry)
+    return (
+        match_quality(entry, query),
+        -count,
+        -last,
+        {"window": 0, "app": 1, "directory": 2, "file": 3}.get(
+            entry["type"], 4
+        ),
+        len(entry["name"]),
+        entry["name"].casefold(),
+    )
+
+
 class RiceLauncher(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="dev.rice.Launcher")
@@ -416,22 +452,13 @@ class RiceLauncher(Gtk.Application):
         )
 
         if query:
-            matches = [entry for entry in candidates
-                       if query in entry["name"].casefold()
-                       or (entry["type"] == "window"
-                           and query in entry["label"].casefold())]
-
-            def rank(entry):
-                name = entry["name"].casefold()
-                count, last = history_score(self.history, entry)
-                return (
-                    0 if name == query else 1 if name.startswith(query) else 2,
-                    -count, -last,
-                    0 if entry["type"] == "window" else 1,
-                    len(name), name,
-                )
-
-            matches.sort(key=rank)
+            # Favor exact names, then prefixes, word beginnings and substrings.
+            # Usage history influences ranking within each relevance tier.
+            matches = [
+                entry for entry in candidates
+                if match_quality(entry, query) is not None
+            ]
+            matches.sort(key=lambda entry: rank_result(entry, query, self.history))
         else:
             matches = list(self.entries)
             matches.sort(key=lambda entry: (
