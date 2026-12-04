@@ -1,0 +1,941 @@
+#!/usr/bin/env python3
+
+import json
+import ast
+import math
+import operator
+import shutil
+import re
+import threading
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from ctypes import CDLL
+
+# Layer shell needs to load before GTK initializes.
+CDLL("libgtk4-layer-shell.so.0")
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+
+from gi.repository import Gtk, GLib, Gdk, Gio, Pango
+from gi.repository import Gtk4LayerShell as LayerShell
+
+
+# File results are queried only when the user types at least two characters.
+FILE_QUERY_DELAY_MS = 180
+FILE_INDEX_LIMIT = 1500
+FILE_RESULT_LIMIT = 100
+FILE_FOLDERS = (
+    "Documents", "Downloads", "Projects", "Pictures",
+    "Music", "Videos", "Desktop",
+)
+FILE_ROOTS = [Path.home() / name for name in FILE_FOLDERS]
+FILE_ROOTS.append(Path("/mnt/my-space"))
+EXCLUDED_PARTS = {
+    ".git", ".cache", ".local", "node_modules", "__pycache__",
+    "SteamLibrary", "$RECYCLE.BIN", "System Volume Information",
+    ".venv", "venv", "target", "build", "dist",
+}
+
+
+HISTORY_PATH = (
+    Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    / "rice-launcher/history.json"
+)
+
+
+def load_history():
+    """Read the history without changing or overwriting existing data."""
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, None
+
+    if not isinstance(data, dict):
+        print("History format unsupported; leaving it unchanged", flush=True)
+        return {}, False
+
+    # Support flat dictionaries and a nested 'entries' dictionary.
+    if "entries" in data and isinstance(data["entries"], dict):
+        return data["entries"], data
+
+    return data, None
+
+
+def history_key(entry):
+    if entry["type"] in ("file", "directory"):
+        return "path:" + entry["path"]
+    if entry["type"] == "app":
+        return "app:" + entry["app_id"].casefold()
+    if entry["type"] == "system_action":
+        return "action:" + entry["action_id"]
+    return "window:" + entry["name"].casefold()
+
+
+def history_score(history, entry):
+    """Prefer the stable identity, with legacy label/name fallbacks."""
+    alternatives = [
+        history_key(entry),
+        entry["label"],
+        entry["name"],
+        entry["name"].casefold(),
+    ]
+    if entry["type"] == "app":
+        alternatives.extend((
+            "app:" + entry["name"],
+            "app:" + entry["name"].casefold(),
+            entry["app_id"],
+        ))
+    elif entry["type"] == "window":
+        alternatives.extend((
+            "window:" + entry["address"],
+            "window:" + entry["name"],
+        ))
+
+    matches = [history[k] for k in alternatives if k in history]
+    count, last = 0, 0.0
+    for record in matches:
+        if not isinstance(record, dict):
+            continue
+        try:
+            count = max(count, int(record.get("count", 0)))
+            last = max(last, float(record.get("last_used", 0)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return count, last
+
+
+def record_selection(history, original_data, entry):
+    """Persist a successful action using an atomic file replacement."""
+    if original_data is False:
+        return
+
+    key = history_key(entry)
+    record = history.get(key)
+    if not isinstance(record, dict):
+        record = {}
+
+    try:
+        previous = max(
+            0, int(record.get("count", 0)),
+            history_score(history, entry)[0],
+        )
+    except (ValueError, TypeError):
+        previous = 0
+
+    record.update({"count": previous + 1, "last_used": time.time()})
+    history[key] = record
+    payload = original_data if isinstance(original_data, dict) else history
+
+    tmp_path = None
+    try:
+        HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=HISTORY_PATH.parent,
+            prefix=".history-", delete=False,
+        ) as file:
+            tmp_path = file.name
+            json.dump(payload, file, ensure_ascii=False, indent=2)
+            file.write("\n")
+        os.replace(tmp_path, HISTORY_PATH)
+    except OSError as error:
+        print(f"Could not save launcher history: {error}", flush=True)
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+# Only fixed, audited commands may run through the action provider.
+# Never pass user-supplied search text to a shell.
+SYSTEM_ACTIONS = (
+    ("Log out", "logout", ["uwsm", "stop"]),
+    ("Suspend", "suspend", ["systemctl", "suspend"]),
+    ("Reboot", "reboot", ["systemctl", "reboot"]),
+    ("Shut down", "shutdown", ["systemctl", "poweroff"]),
+    ("Clear clipboard history", "clear-clipboard", ["cliphist", "wipe"]),
+)
+
+
+def get_system_actions():
+    return [
+        {
+            "type": "system_action",
+            "name": name,
+            "label": f"{name} — System action (confirmation required)",
+            "action_id": action_id,
+            "command": argv,
+        }
+        for name, action_id, argv in SYSTEM_ACTIONS
+    ]
+
+
+def get_windows():
+    result = subprocess.run(
+        ["hyprctl", "clients", "-j"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    entries = []
+
+    for window in json.loads(result.stdout):
+        address = window.get("address", "")
+        if not address.startswith("0x"):
+            continue
+
+        app_class = window.get("class") or "Unknown"
+        title = " ".join((window.get("title") or "").split())[:100]
+        workspace = (window.get("workspace") or {}).get("id", "?")
+
+        entries.append({
+            "type": "window",
+            "label": f"{app_class} — {title} [WS {workspace}]",
+            "name": app_class,
+            "address": address,
+        })
+
+    return entries
+
+
+def get_apps():
+    entries = []
+    seen = set()
+
+    for app in Gio.AppInfo.get_all():
+        if not app.should_show():
+            continue
+
+        name = app.get_display_name() or app.get_name()
+        identity = app.get_id() or name
+        if not name or identity in seen:
+            continue
+
+        seen.add(identity)
+        entries.append({
+            "type": "app",
+            "label": f"{name} — Launch application",
+            "name": name,
+            "app": app,
+            "app_id": identity,
+        })
+
+    return entries
+
+
+
+def get_top_level_paths():
+    """Expose folder roots and immediate children missing from locate searches.
+
+    This intentionally does not recursively index / or hidden system files.
+    Deeper personal files still come from the existing on-demand plocate search.
+    """
+    home = Path.home()
+    paths = [Path("/"), home, Path("/mnt/my-space")]
+
+    for parent in (home, Path("/")):
+        try:
+            paths.extend(parent.iterdir())
+        except OSError as error:
+            print(f"Could not list {parent}: {error}", flush=True)
+
+    entries = []
+    seen = set()
+    for path in paths:
+        path_str = str(path)
+        if path_str in seen:
+            continue
+        seen.add(path_str)
+
+        # Omit clutter, but allow useful hidden home directories such as .config.
+        if path.name in EXCLUDED_PARTS:
+            continue
+        try:
+            if not path.exists():
+                continue
+            is_dir = path.is_dir()
+        except OSError:
+            continue
+
+        if path == Path("/"):
+            name, label = "Root", "Root/ — /"
+        elif path == home:
+            name, label = "Home", "Home/ — ~/"
+        else:
+            name = path.name
+            location = "~/" + name if path.parent == home else path_str
+            label = f"{name}{'/' if is_dir else ''} — {location}"
+
+        entries.append({
+            "type": "directory" if is_dir else "file",
+            "name": name,
+            "label": label,
+            "path": path_str,
+        })
+
+    return entries
+
+
+def find_files(query):
+    """Find filenames using plocate, with a scoped-regex fallback.
+
+    Called only in a worker. The normal fast search is basename-only; the
+    fallback searches eligible roots if the global limit masked results.
+    """
+    roots = [root for root in FILE_ROOTS if root.is_dir()]
+    if not roots:
+        print("File search: no configured roots exist", flush=True)
+        return []
+
+    # Keep the simple, indexed basename search fast for most queries.
+    commands = [[
+        "locate", "-i", "-0", "-b", "-l", "12000", "--", query,
+    ]]
+    # Scope in the expression before applying -l, so huge global matches
+    # (e.g. software icons containing 'pdf') cannot consume the limit.
+    root_regex = "^(" + "|".join(re.escape(str(root)) for root in roots) + ")/"
+    name_regex = "([^/]+/)*[^/]*" + re.escape(query) + "[^/]*$"
+    commands.append([
+        "locate", "-i", "-0", "-l", "3000", "--regex",
+        root_regex + name_regex,
+    ])
+
+    matches = []
+    used = set()
+
+    def accept(path):
+        if path in used:
+            return
+        used.add(path)
+        candidate = Path(path)
+        root = next((r for r in roots if candidate.is_relative_to(r)), None)
+        if root is None:
+            return
+        relative = candidate.relative_to(root)
+        parts = relative.parts
+        if not parts:
+            return
+        if any(part.startswith(".") or part in EXCLUDED_PARTS for part in parts):
+            return
+        # Only filename matches count; never match merely because the parent
+        # directory has the query in its name.
+        if query.casefold() not in candidate.name.casefold():
+            return
+        if not candidate.exists():
+            return
+
+        is_dir = candidate.is_dir()
+        display_path = (
+            "~/" + str(candidate.relative_to(Path.home()))
+            if candidate.is_relative_to(Path.home()) else path
+        )
+        matches.append({
+            "type": "directory" if is_dir else "file",
+            "name": candidate.name,
+            "path": path,
+            "label": f"{candidate.name}{'/' if is_dir else ''} — {display_path}",
+        })
+
+    for n, command in enumerate(commands):
+        if len(matches) >= FILE_RESULT_LIMIT:
+            break
+        try:
+            result = subprocess.run(
+                command, capture_output=True, timeout=4, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"File search command {n + 1} failed: {error}", flush=True)
+            continue
+
+        if result.returncode not in (0, 1):
+            print(
+                f"File search command {n + 1} error: "
+                + result.stderr.decode(errors="replace").strip(),
+                flush=True,
+            )
+            continue
+        raw_hits = [raw for raw in result.stdout.split(b"\0") if raw]
+        for raw in raw_hits:
+            accept(raw.decode(errors="surrogateescape"))
+            if len(matches) >= FILE_RESULT_LIMIT:
+                break
+        print(
+            f"File search '{query}': method {n + 1}, "
+            f"{len(raw_hits)} indexed hits, {len(matches)} usable results",
+            flush=True,
+        )
+
+    return matches
+
+
+
+# Only text previews are listed. The original clipboard content stays in
+# cliphist until a selection is made; it is not put in launcher history.
+CLIPBOARD_LIST_LIMIT = 80
+
+
+def get_clipboard_entries():
+    """Read cliphist's ID + preview list; never decode entries just to search."""
+    if shutil.which("cliphist") is None:
+        return []
+    try:
+        result = subprocess.run(
+            ["cliphist", "list"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        print(f"Clipboard history unavailable: {error}", flush=True)
+        return []
+
+    entries = []
+    for line in result.stdout.splitlines():
+        match = re.fullmatch(r"(\d+)\t(.*)", line)
+        if not match:
+            continue
+        preview = " ".join(match.group(2).split()).strip()
+        if not preview or preview.startswith("[[ binary data"):
+            continue
+        preview = preview[:110]
+        entries.append({
+            "type": "clipboard",
+            "name": preview,
+            "label": f"{preview} — Clipboard",
+            "cliphist_line": line,
+        })
+        if len(entries) >= CLIPBOARD_LIST_LIMIT:
+            break
+    return entries
+
+
+def restore_clipboard(entry):
+    """Decode by cliphist ID and copy the *original* text, not the preview."""
+    decoded = subprocess.run(
+        ["cliphist", "decode"],
+        input=(entry["cliphist_line"] + "\n").encode("utf-8"),
+        capture_output=True, timeout=4, check=True,
+    )
+    if not decoded.stdout:
+        raise RuntimeError("Clipboard item is empty or unavailable")
+    if len(decoded.stdout) > 4 * 1024 * 1024:
+        raise RuntimeError("Clipboard item is too large to restore")
+    subprocess.run(
+        ["wl-copy", "--type", "text/plain;charset=utf-8"],
+        input=decoded.stdout,
+        capture_output=True, timeout=4, check=True,
+    )
+
+
+
+# Calculator accepts only arithmetic syntax; never evaluate arbitrary Python.
+CALC_BINARY = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+CALC_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def calculate(query):
+    """Return a human-readable arithmetic result, or None for other searches."""
+    expression = query.strip()
+    if (not 3 <= len(expression) <= 80
+            or not re.fullmatch(r"[0-9\s.+\-*/%()]+", expression)
+            or not re.search(r"[+*/%\-]", expression)
+            or not re.search(r"\d", expression)):
+        return None
+
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if sum(1 for _ in ast.walk(tree)) > 48:
+            return None
+
+        def compute(node):
+            if isinstance(node, ast.Expression):
+                return compute(node.body)
+            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                value = node.value
+            elif isinstance(node, ast.UnaryOp) and type(node.op) in CALC_UNARY:
+                value = CALC_UNARY[type(node.op)](compute(node.operand))
+            elif isinstance(node, ast.BinOp) and type(node.op) in CALC_BINARY:
+                left, right = compute(node.left), compute(node.right)
+                if type(node.op) is ast.Pow and (abs(right) > 12 or
+                                                abs(left) > 1_000_000):
+                    return None
+                value = CALC_BINARY[type(node.op)](left, right)
+            else:
+                return None
+
+            if not isinstance(value, (int, float)) or abs(value) > 1e15:
+                return None
+            if not math.isfinite(value):
+                return None
+            return value
+
+        value = compute(tree)
+        if value is None:
+            return None
+        if isinstance(value, int) or value.is_integer():
+            return str(int(value))
+        return format(value, ".12g")
+    except (SyntaxError, ArithmeticError, OverflowError, ValueError, TypeError,
+            RecursionError):
+        return None
+
+
+def calculator_entry(query):
+    value = calculate(query)
+    if value is None:
+        return None
+    return {
+        "type": "calculator",
+        "name": value,
+        "label": f"{value} — Copy result",
+        "result": value,
+    }
+
+
+def match_quality(entry, query):
+    """Lower is better: exact, prefix, word start, then substring.
+
+    Name matches outrank window-title-only matches. All comparisons are
+    case-insensitive and do not inspect file contents.
+    """
+    name = entry["name"].casefold()
+    if name == query:
+        return 0
+    if name.startswith(query):
+        return 1
+    if re.search(r"(?<!\w)" + re.escape(query), name):
+        return 2
+    if query in name:
+        return 3
+    # Allow "clip" / "clipboard" to find history without a separate mode.
+    if entry["type"] == "clipboard" and "clipboard".startswith(query):
+        return 4
+    # Accept familiar power-action names without exposing a command shell.
+    if entry["type"] == "system_action":
+        aliases = {
+            "shutdown": ("shutdown", "power off", "poweroff"),
+            "logout": ("logout", "sign out", "signout"),
+            "clear-clipboard": ("wipe clipboard", "clear clipboard", "clipboard clear"),
+        }
+        if any(query in alias for alias in aliases.get(entry["action_id"], ())):
+            return 3
+    # Window titles remain searchable even when the class doesn't match.
+    if entry["type"] == "window" and query in entry["label"].casefold():
+        return 4
+    return None
+
+
+def rank_result(entry, query, history):
+    """Rank one mixed list; history breaks ties within relevance tiers."""
+    count, last = ((0, 0) if entry["type"] in ("clipboard", "system_action")
+                   else history_score(history, entry))
+    return (
+        match_quality(entry, query),
+        -count,
+        -last,
+        {"window": 0, "app": 1, "directory": 2, "file": 3}.get(
+            entry["type"], 4
+        ),
+        len(entry["name"]),
+        entry["name"].casefold(),
+    )
+
+
+class RiceLauncher(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="dev.rice.Launcher")
+        self.entries = []
+        self.visible_entries = []
+        self.selected_index = 0
+        self.acting = False
+        self.history, self.original_history = load_history()
+        self.file_entries = []
+        self.file_query = ""
+        self.file_generation = 0
+        self.file_timer = None
+        self.clipboard_entries = []
+        self.pending_action = None
+
+    def do_activate(self):
+        self.window = Gtk.Window(application=self)
+        self.window.set_title("Rice Launcher")
+        self.window.set_default_size(650, 260)
+        self.window.set_decorated(False)
+
+        LayerShell.init_for_window(self.window)
+        LayerShell.set_layer(self.window, LayerShell.Layer.OVERLAY)
+        LayerShell.set_keyboard_mode(
+            self.window, LayerShell.KeyboardMode.EXCLUSIVE
+        )
+        LayerShell.set_exclusive_zone(self.window, 0)
+
+        layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        layout.set_margin_top(20)
+        layout.set_margin_bottom(20)
+        layout.set_margin_start(20)
+        layout.set_margin_end(20)
+
+        self.search = Gtk.Entry()
+        self.search.set_placeholder_text("Search anything...")
+        self.search.connect("changed", self.on_search_changed)
+        self.search.connect("activate", self.activate_selected)
+        layout.append(self.search)
+
+        self.results = Gtk.ListBox()
+        self.results.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.results.set_activate_on_single_click(True)
+
+        # Selection is driven by arrows; keyboard focus stays on the entry.
+        self.results.set_focusable(False)
+        self.results.connect("row-activated", self.activate_row)
+
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_min_content_height(180)
+        self.scroller.set_max_content_height(300)
+        self.scroller.set_child(self.results)
+        layout.append(self.scroller)
+        self.window.set_child(layout)
+
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.on_key_pressed)
+        self.search.add_controller(keys)
+
+        self.entries = (get_windows() + get_apps() + get_top_level_paths()
+                        + get_system_actions())
+        self.clipboard_entries = get_clipboard_entries()
+        self.update_results("")
+
+        self.window.present()
+        GLib.idle_add(self.search.grab_focus_without_selecting)
+
+    def update_results(self, query):
+        query = query.casefold().strip()
+        candidates = self.entries + self.clipboard_entries + (
+            self.file_entries if query == self.file_query else []
+        )
+
+        if query:
+            # Favor exact names, then prefixes, word beginnings and substrings.
+            # Usage history influences ranking within each relevance tier.
+            matches = [
+                entry for entry in candidates
+                if match_quality(entry, query) is not None
+            ]
+            matches.sort(key=lambda entry: rank_result(entry, query, self.history))
+        else:
+            # Clipboard previews are shown only when searching, not on
+            # empty input, to reduce accidental exposure on the screen.
+            matches = list(self.entries)
+            matches.sort(key=lambda entry: (
+                -(history_score(self.history, entry)[0]
+                  if entry["type"] != "system_action" else 0),
+                -(history_score(self.history, entry)[1]
+                  if entry["type"] != "system_action" else 0),
+                0 if entry["type"] == "window" else 1,
+                entry["name"].casefold(),
+            ))
+
+        # Arithmetic is a direct answer and takes first place. All other
+        # providers continue sharing the same unsegmented results list.
+        calc = calculator_entry(query) if query else None
+        if calc is not None:
+            matches.insert(0, calc)
+
+        matches = matches[:12]
+        self.visible_entries = matches
+        self.selected_index = 0
+        self.results.remove_all()
+
+        for entry in matches:
+            row = Gtk.ListBoxRow()
+            row.set_focusable(False)
+
+            label = Gtk.Label(label=entry["label"])
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_margin_top(8)
+            label.set_margin_bottom(8)
+            label.set_margin_start(8)
+            label.set_margin_end(8)
+            row.set_child(label)
+            self.results.append(row)
+
+        self.select_index(0)
+
+        if self.search.get_root() is not None:
+            self.search.grab_focus_without_selecting()
+
+    def show_action_confirmation(self, entry):
+        """Require a separate, intentional second selection."""
+        self.pending_action = entry
+        self.visible_entries = [
+            {"type": "confirmation_cancel", "name": "Cancel",
+             "label": f"Cancel — Don't {entry['name'].casefold()}"},
+            {"type": "confirmation_execute", "name": "Confirm",
+             "label": f"Confirm {entry['name']} — Execute action",
+             "target": entry},
+        ]
+        self.selected_index = 0  # Safe default: Enter cancels.
+        self.results.remove_all()
+        for choice in self.visible_entries:
+            row = Gtk.ListBoxRow()
+            row.set_focusable(False)
+            label = Gtk.Label(label=choice["label"])
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_margin_top(8)
+            label.set_margin_bottom(8)
+            label.set_margin_start(8)
+            label.set_margin_end(8)
+            row.set_child(label)
+            self.results.append(row)
+        self.select_index(0)
+        self.search.grab_focus_without_selecting()
+
+    def start_file_search(self, generation, query):
+        self.file_timer = None
+        if generation == self.file_generation and not self.acting:
+            worker = threading.Thread(
+                target=self.file_search_worker,
+                args=(generation, query),
+                daemon=True,
+            )
+            worker.start()
+        return GLib.SOURCE_REMOVE
+
+    def file_search_worker(self, generation, query):
+        matches = find_files(query)
+        GLib.idle_add(self.receive_file_results, generation, query, matches)
+
+    def receive_file_results(self, generation, query, matches):
+        if (generation == self.file_generation and not self.acting
+                and self.pending_action is None):
+            if query == self.search.get_text().strip():
+                self.file_query = query.casefold()
+                self.file_entries = matches
+                self.update_results(query)
+        return GLib.SOURCE_REMOVE
+
+    def select_index(self, index):
+        if not self.visible_entries:
+            self.selected_index = 0
+            return
+
+        self.selected_index = max(
+            0, min(index, len(self.visible_entries) - 1)
+        )
+
+        row = self.results.get_row_at_index(self.selected_index)
+        if row is not None:
+            self.results.select_row(row)
+            # Adjust after GTK has allocated the selected row's position.
+            GLib.idle_add(self.scroll_to_selected)
+
+        if self.search.get_root() is not None:
+            self.search.grab_focus_without_selecting()
+
+    def scroll_to_selected(self):
+        row = self.results.get_row_at_index(self.selected_index)
+        if row is None or not row.get_mapped():
+            return GLib.SOURCE_REMOVE
+
+        success, bounds = row.compute_bounds(self.results)
+        if success:
+            top = bounds.get_y()
+            bottom = top + bounds.get_height()
+            adjustment = self.scroller.get_vadjustment()
+            adjustment.clamp_page(top, bottom)
+
+        return GLib.SOURCE_REMOVE
+
+    def on_search_changed(self, entry):
+        self.pending_action = None
+        query = entry.get_text().strip()
+        self.file_generation += 1
+        if self.file_timer is not None:
+            GLib.source_remove(self.file_timer)
+            self.file_timer = None
+        self.file_entries = []
+        self.file_query = ""
+        self.update_results(query)
+
+        # One character would produce too many file matches.
+        if len(query) >= 2:
+            self.file_timer = GLib.timeout_add(
+                FILE_QUERY_DELAY_MS,
+                self.start_file_search,
+                self.file_generation,
+                query,
+            )
+
+    def on_key_pressed(self, controller, keyval, keycode, state):
+        if keyval == Gdk.KEY_Escape:
+            self.quit()
+            return True
+
+        if keyval == Gdk.KEY_Down:
+            self.select_index(self.selected_index + 1)
+            return True
+
+        if keyval == Gdk.KEY_Up:
+            self.select_index(self.selected_index - 1)
+            return True
+
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self.activate_selected()
+            return True
+
+        return False
+
+    def activate_selected(self, *_):
+        if self.visible_entries:
+            self.start_action(self.visible_entries[self.selected_index])
+
+    def activate_row(self, listbox, row):
+        index = row.get_index()
+        if 0 <= index < len(self.visible_entries):
+            self.start_action(self.visible_entries[index])
+
+    def start_action(self, entry):
+        if self.acting:
+            return
+
+        if entry["type"] == "confirmation_cancel":
+            self.pending_action = None
+            self.update_results(self.search.get_text())
+            return
+
+        if entry["type"] == "system_action":
+            self.show_action_confirmation(entry)
+            return
+
+        if entry["type"] == "confirmation_execute":
+            entry = entry["target"]
+            self.pending_action = None
+
+        self.acting = True
+        self.hold()
+
+        # Release the exclusive-focus overlay before switching/launching.
+        self.window.set_visible(False)
+        GLib.timeout_add(120, self.finish_action, entry)
+
+    def finish_action(self, entry):
+        try:
+            if entry["type"] == "window":
+                address = entry["address"]
+                expression = (
+                    "hl.dsp.focus({ window = "
+                    + json.dumps("address:" + address)
+                    + " })"
+                )
+                result = subprocess.run(
+                    ["hyprctl", "dispatch", expression],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                print("Window focus:", result.stdout.strip(), flush=True)
+                if result.stdout.strip().lower() != "ok":
+                    raise RuntimeError("Hyprland did not confirm focus")
+
+            elif entry["type"] in ("file", "directory"):
+                uri = Gio.File.new_for_path(entry["path"]).get_uri()
+                if not Gio.AppInfo.launch_default_for_uri(uri, None):
+                    raise RuntimeError("GIO could not open the selected path")
+                print("Path opened:", entry["path"], flush=True)
+
+            elif entry["type"] == "app":
+                if not entry["app"].launch([], None):
+                    raise RuntimeError("GIO did not launch the application")
+                print("Application launched:", entry["name"], flush=True)
+
+            elif entry["type"] == "system_action":
+                cmd = entry["command"]
+                if entry["action_id"] == "clear-clipboard":
+                    subprocess.run(cmd, check=True, timeout=5)
+                    print("Clipboard history cleared", flush=True)
+                else:
+                    # Power actions can terminate the desktop/session.
+                    # Let them proceed independently after the launcher exits.
+                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                    print("System action requested:", entry["name"], flush=True)
+
+            elif entry["type"] == "clipboard":
+                restore_clipboard(entry)
+                print("Clipboard item restored", flush=True)
+
+            elif entry["type"] == "calculator":
+                # wl-copy keeps serving Wayland clipboard requests after
+                # the launcher process exits. GTK-only clipboard ownership
+                # would not reliably survive our application quitting.
+                copier = shutil.which("wl-copy")
+                if copier is None:
+                    raise RuntimeError(
+                        "Calculator copying requires wl-clipboard: "
+                        "sudo dnf install wl-clipboard"
+                    )
+                subprocess.run(
+                    [copier, "--type", "text/plain;charset=utf-8"],
+                    input=entry["result"], text=True,
+                    capture_output=True, check=True, timeout=3,
+                )
+                print("Calculator result copied:", entry["result"], flush=True)
+
+            if entry["type"] not in ("calculator", "clipboard", "system_action"):
+                record_selection(self.history, self.original_history, entry)
+
+        except (subprocess.CalledProcessError, GLib.Error, RuntimeError) as error:
+            print("Launcher action failed:", error, flush=True)
+        finally:
+            self.quit()
+
+        return GLib.SOURCE_REMOVE
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) >= 2 and sys.argv[1] == "--check-calculator":
+        expression = " ".join(sys.argv[2:])
+        result = calculate(expression)
+        print(result if result is not None else "No calculator result")
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
+        for entry in get_top_level_paths():
+            print(entry["label"])
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-actions":
+        for entry in get_system_actions():
+            print(entry["name"], "->", " ".join(entry["command"]))
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-clipboard":
+        rows = get_clipboard_entries()
+        print(f"Clipboard previews available: {len(rows)}")
+        # Avoid printing users' clipboard contents in diagnostic output.
+    elif len(sys.argv) >= 3 and sys.argv[1] == "--check-files":
+        query = " ".join(sys.argv[2:]).strip()
+        print("File search roots:", flush=True)
+        for root in FILE_ROOTS:
+            print(f"  {root}: {'exists' if root.is_dir() else 'missing'}")
+        entries = find_files(query)
+        print(f"Usable results: {len(entries)}", flush=True)
+        for entry in entries[:20]:
+            print(entry["label"])
+    else:
+        app = RiceLauncher()
+        app.run()
