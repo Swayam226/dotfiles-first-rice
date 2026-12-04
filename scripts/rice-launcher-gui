@@ -350,6 +350,63 @@ def find_files(query):
 
 
 
+# Only text previews are listed. The original clipboard content stays in
+# cliphist until a selection is made; it is not put in launcher history.
+CLIPBOARD_LIST_LIMIT = 80
+
+
+def get_clipboard_entries():
+    """Read cliphist's ID + preview list; never decode entries just to search."""
+    if shutil.which("cliphist") is None:
+        return []
+    try:
+        result = subprocess.run(
+            ["cliphist", "list"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        print(f"Clipboard history unavailable: {error}", flush=True)
+        return []
+
+    entries = []
+    for line in result.stdout.splitlines():
+        match = re.fullmatch(r"(\d+)\t(.*)", line)
+        if not match:
+            continue
+        preview = " ".join(match.group(2).split()).strip()
+        if not preview or preview.startswith("[[ binary data"):
+            continue
+        preview = preview[:110]
+        entries.append({
+            "type": "clipboard",
+            "name": preview,
+            "label": f"{preview} — Clipboard",
+            "cliphist_line": line,
+        })
+        if len(entries) >= CLIPBOARD_LIST_LIMIT:
+            break
+    return entries
+
+
+def restore_clipboard(entry):
+    """Decode by cliphist ID and copy the *original* text, not the preview."""
+    decoded = subprocess.run(
+        ["cliphist", "decode"],
+        input=(entry["cliphist_line"] + "\n").encode("utf-8"),
+        capture_output=True, timeout=4, check=True,
+    )
+    if not decoded.stdout:
+        raise RuntimeError("Clipboard item is empty or unavailable")
+    if len(decoded.stdout) > 4 * 1024 * 1024:
+        raise RuntimeError("Clipboard item is too large to restore")
+    subprocess.run(
+        ["wl-copy", "--type", "text/plain;charset=utf-8"],
+        input=decoded.stdout,
+        capture_output=True, timeout=4, check=True,
+    )
+
+
+
 # Calculator accepts only arithmetic syntax; never evaluate arbitrary Python.
 CALC_BINARY = {
     ast.Add: operator.add,
@@ -437,6 +494,9 @@ def match_quality(entry, query):
         return 2
     if query in name:
         return 3
+    # Allow "clip" / "clipboard" to find history without a separate mode.
+    if entry["type"] == "clipboard" and "clipboard".startswith(query):
+        return 4
     # Window titles remain searchable even when the class doesn't match.
     if entry["type"] == "window" and query in entry["label"].casefold():
         return 4
@@ -445,7 +505,7 @@ def match_quality(entry, query):
 
 def rank_result(entry, query, history):
     """Rank one mixed list; history breaks ties within relevance tiers."""
-    count, last = history_score(history, entry)
+    count, last = (0, 0) if entry["type"] == "clipboard" else history_score(history, entry)
     return (
         match_quality(entry, query),
         -count,
@@ -470,6 +530,7 @@ class RiceLauncher(Gtk.Application):
         self.file_query = ""
         self.file_generation = 0
         self.file_timer = None
+        self.clipboard_entries = []
 
     def do_activate(self):
         self.window = Gtk.Window(application=self)
@@ -517,6 +578,7 @@ class RiceLauncher(Gtk.Application):
         self.search.add_controller(keys)
 
         self.entries = get_windows() + get_apps() + get_top_level_paths()
+        self.clipboard_entries = get_clipboard_entries()
         self.update_results("")
 
         self.window.present()
@@ -524,7 +586,7 @@ class RiceLauncher(Gtk.Application):
 
     def update_results(self, query):
         query = query.casefold().strip()
-        candidates = self.entries + (
+        candidates = self.entries + self.clipboard_entries + (
             self.file_entries if query == self.file_query else []
         )
 
@@ -537,6 +599,8 @@ class RiceLauncher(Gtk.Application):
             ]
             matches.sort(key=lambda entry: rank_result(entry, query, self.history))
         else:
+            # Clipboard previews are shown only when searching, not on
+            # empty input, to reduce accidental exposure on the screen.
             matches = list(self.entries)
             matches.sort(key=lambda entry: (
                 -history_score(self.history, entry)[0],
@@ -718,6 +782,10 @@ class RiceLauncher(Gtk.Application):
                     raise RuntimeError("GIO did not launch the application")
                 print("Application launched:", entry["name"], flush=True)
 
+            elif entry["type"] == "clipboard":
+                restore_clipboard(entry)
+                print("Clipboard item restored", flush=True)
+
             elif entry["type"] == "calculator":
                 # wl-copy keeps serving Wayland clipboard requests after
                 # the launcher process exits. GTK-only clipboard ownership
@@ -735,7 +803,7 @@ class RiceLauncher(Gtk.Application):
                 )
                 print("Calculator result copied:", entry["result"], flush=True)
 
-            if entry["type"] != "calculator":
+            if entry["type"] not in ("calculator", "clipboard"):
                 record_selection(self.history, self.original_history, entry)
 
         except (subprocess.CalledProcessError, GLib.Error, RuntimeError) as error:
@@ -756,6 +824,10 @@ if __name__ == "__main__":
     elif len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
         for entry in get_top_level_paths():
             print(entry["label"])
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-clipboard":
+        rows = get_clipboard_entries()
+        print(f"Clipboard previews available: {len(rows)}")
+        # Avoid printing users' clipboard contents in diagnostic output.
     elif len(sys.argv) >= 3 and sys.argv[1] == "--check-files":
         query = " ".join(sys.argv[2:]).strip()
         print("File search roots:", flush=True)
