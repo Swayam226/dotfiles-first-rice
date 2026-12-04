@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 
 import json
+import ast
+import math
+import operator
+import shutil
 import re
 import threading
 import os
@@ -345,6 +349,79 @@ def find_files(query):
     return matches
 
 
+
+# Calculator accepts only arithmetic syntax; never evaluate arbitrary Python.
+CALC_BINARY = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+CALC_UNARY = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+
+def calculate(query):
+    """Return a human-readable arithmetic result, or None for other searches."""
+    expression = query.strip()
+    if (not 3 <= len(expression) <= 80
+            or not re.fullmatch(r"[0-9\s.+\-*/%()]+", expression)
+            or not re.search(r"[+*/%\-]", expression)
+            or not re.search(r"\d", expression)):
+        return None
+
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if sum(1 for _ in ast.walk(tree)) > 48:
+            return None
+
+        def compute(node):
+            if isinstance(node, ast.Expression):
+                return compute(node.body)
+            if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                value = node.value
+            elif isinstance(node, ast.UnaryOp) and type(node.op) in CALC_UNARY:
+                value = CALC_UNARY[type(node.op)](compute(node.operand))
+            elif isinstance(node, ast.BinOp) and type(node.op) in CALC_BINARY:
+                left, right = compute(node.left), compute(node.right)
+                if type(node.op) is ast.Pow and (abs(right) > 12 or
+                                                abs(left) > 1_000_000):
+                    return None
+                value = CALC_BINARY[type(node.op)](left, right)
+            else:
+                return None
+
+            if not isinstance(value, (int, float)) or abs(value) > 1e15:
+                return None
+            if not math.isfinite(value):
+                return None
+            return value
+
+        value = compute(tree)
+        if value is None:
+            return None
+        if isinstance(value, int) or value.is_integer():
+            return str(int(value))
+        return format(value, ".12g")
+    except (SyntaxError, ArithmeticError, OverflowError, ValueError, TypeError,
+            RecursionError):
+        return None
+
+
+def calculator_entry(query):
+    value = calculate(query)
+    if value is None:
+        return None
+    return {
+        "type": "calculator",
+        "name": value,
+        "label": f"{value} — Copy result",
+        "result": value,
+    }
+
+
 def match_quality(entry, query):
     """Lower is better: exact, prefix, word start, then substring.
 
@@ -467,6 +544,12 @@ class RiceLauncher(Gtk.Application):
                 0 if entry["type"] == "window" else 1,
                 entry["name"].casefold(),
             ))
+
+        # Arithmetic is a direct answer and takes first place. All other
+        # providers continue sharing the same unsegmented results list.
+        calc = calculator_entry(query) if query else None
+        if calc is not None:
+            matches.insert(0, calc)
 
         matches = matches[:12]
         self.visible_entries = matches
@@ -635,7 +718,25 @@ class RiceLauncher(Gtk.Application):
                     raise RuntimeError("GIO did not launch the application")
                 print("Application launched:", entry["name"], flush=True)
 
-            record_selection(self.history, self.original_history, entry)
+            elif entry["type"] == "calculator":
+                # wl-copy keeps serving Wayland clipboard requests after
+                # the launcher process exits. GTK-only clipboard ownership
+                # would not reliably survive our application quitting.
+                copier = shutil.which("wl-copy")
+                if copier is None:
+                    raise RuntimeError(
+                        "Calculator copying requires wl-clipboard: "
+                        "sudo dnf install wl-clipboard"
+                    )
+                subprocess.run(
+                    [copier, "--type", "text/plain;charset=utf-8"],
+                    input=entry["result"], text=True,
+                    capture_output=True, check=True, timeout=3,
+                )
+                print("Calculator result copied:", entry["result"], flush=True)
+
+            if entry["type"] != "calculator":
+                record_selection(self.history, self.original_history, entry)
 
         except (subprocess.CalledProcessError, GLib.Error, RuntimeError) as error:
             print("Launcher action failed:", error, flush=True)
@@ -648,7 +749,11 @@ class RiceLauncher(Gtk.Application):
 if __name__ == "__main__":
     import sys
 
-    if len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--check-calculator":
+        expression = " ".join(sys.argv[2:])
+        result = calculate(expression)
+        print(result if result is not None else "No calculator result")
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
         for entry in get_top_level_paths():
             print(entry["label"])
     elif len(sys.argv) >= 3 and sys.argv[1] == "--check-files":

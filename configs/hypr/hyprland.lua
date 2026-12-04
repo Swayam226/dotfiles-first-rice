@@ -38,7 +38,7 @@ hl.monitor({
 -- Set programs that you use
 local terminal    = "kitty"
 local fileManager = "nautilus"
-local menu = "/home/zenith/Projects/first-ever-rice/scripts/rice-launcher"
+local menu = "/home/zenith/Projects/first-ever-rice/scripts/rice-launcher-gui"
 
 
 -------------------
