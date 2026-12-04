@@ -72,6 +72,8 @@ def history_key(entry):
         return "path:" + entry["path"]
     if entry["type"] == "app":
         return "app:" + entry["app_id"].casefold()
+    if entry["type"] == "system_action":
+        return "action:" + entry["action_id"]
     return "window:" + entry["name"].casefold()
 
 
@@ -148,6 +150,32 @@ def record_selection(history, original_data, entry):
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+# Only fixed, audited commands may run through the action provider.
+# Never pass user-supplied search text to a shell.
+SYSTEM_ACTIONS = (
+    ("Lock screen", "lock", ["hyprlock"]),
+    ("Log out", "logout", ["uwsm", "stop"]),
+    ("Suspend", "suspend", ["systemctl", "suspend"]),
+    ("Reboot", "reboot", ["systemctl", "reboot"]),
+    ("Shut down", "shutdown", ["systemctl", "poweroff"]),
+    ("Clear clipboard history", "clear-clipboard", ["cliphist", "wipe"]),
+)
+
+
+def get_system_actions():
+    return [
+        {
+            "type": "system_action",
+            "name": name,
+            "label": (f"{name} — Lock now" if action_id == "lock"
+                      else f"{name} — System action (confirmation required)"),
+            "action_id": action_id,
+            "command": argv,
+        }
+        for name, action_id, argv in SYSTEM_ACTIONS
+    ]
 
 
 def get_windows():
@@ -497,6 +525,16 @@ def match_quality(entry, query):
     # Allow "clip" / "clipboard" to find history without a separate mode.
     if entry["type"] == "clipboard" and "clipboard".startswith(query):
         return 4
+    # Accept familiar power-action names without exposing a command shell.
+    if entry["type"] == "system_action":
+        aliases = {
+            "shutdown": ("shutdown", "power off", "poweroff"),
+            "logout": ("logout", "sign out", "signout"),
+            "lock": ("lock", "lock screen", "screen lock"),
+            "clear-clipboard": ("wipe clipboard", "clear clipboard", "clipboard clear"),
+        }
+        if any(query in alias for alias in aliases.get(entry["action_id"], ())):
+            return 3
     # Window titles remain searchable even when the class doesn't match.
     if entry["type"] == "window" and query in entry["label"].casefold():
         return 4
@@ -505,7 +543,8 @@ def match_quality(entry, query):
 
 def rank_result(entry, query, history):
     """Rank one mixed list; history breaks ties within relevance tiers."""
-    count, last = (0, 0) if entry["type"] == "clipboard" else history_score(history, entry)
+    count, last = ((0, 0) if entry["type"] in ("clipboard", "system_action")
+                   else history_score(history, entry))
     return (
         match_quality(entry, query),
         -count,
@@ -531,6 +570,7 @@ class RiceLauncher(Gtk.Application):
         self.file_generation = 0
         self.file_timer = None
         self.clipboard_entries = []
+        self.pending_action = None
 
     def do_activate(self):
         self.window = Gtk.Window(application=self)
@@ -577,7 +617,8 @@ class RiceLauncher(Gtk.Application):
         keys.connect("key-pressed", self.on_key_pressed)
         self.search.add_controller(keys)
 
-        self.entries = get_windows() + get_apps() + get_top_level_paths()
+        self.entries = (get_windows() + get_apps() + get_top_level_paths()
+                        + get_system_actions())
         self.clipboard_entries = get_clipboard_entries()
         self.update_results("")
 
@@ -603,8 +644,10 @@ class RiceLauncher(Gtk.Application):
             # empty input, to reduce accidental exposure on the screen.
             matches = list(self.entries)
             matches.sort(key=lambda entry: (
-                -history_score(self.history, entry)[0],
-                -history_score(self.history, entry)[1],
+                -(history_score(self.history, entry)[0]
+                  if entry["type"] != "system_action" else 0),
+                -(history_score(self.history, entry)[1]
+                  if entry["type"] != "system_action" else 0),
                 0 if entry["type"] == "window" else 1,
                 entry["name"].casefold(),
             ))
@@ -639,6 +682,33 @@ class RiceLauncher(Gtk.Application):
         if self.search.get_root() is not None:
             self.search.grab_focus_without_selecting()
 
+    def show_action_confirmation(self, entry):
+        """Require a separate, intentional second selection."""
+        self.pending_action = entry
+        self.visible_entries = [
+            {"type": "confirmation_cancel", "name": "Cancel",
+             "label": f"Cancel — Don't {entry['name'].casefold()}"},
+            {"type": "confirmation_execute", "name": "Confirm",
+             "label": f"Confirm {entry['name']} — Execute action",
+             "target": entry},
+        ]
+        self.selected_index = 0  # Safe default: Enter cancels.
+        self.results.remove_all()
+        for choice in self.visible_entries:
+            row = Gtk.ListBoxRow()
+            row.set_focusable(False)
+            label = Gtk.Label(label=choice["label"])
+            label.set_xalign(0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_margin_top(8)
+            label.set_margin_bottom(8)
+            label.set_margin_start(8)
+            label.set_margin_end(8)
+            row.set_child(label)
+            self.results.append(row)
+        self.select_index(0)
+        self.search.grab_focus_without_selecting()
+
     def start_file_search(self, generation, query):
         self.file_timer = None
         if generation == self.file_generation and not self.acting:
@@ -655,7 +725,8 @@ class RiceLauncher(Gtk.Application):
         GLib.idle_add(self.receive_file_results, generation, query, matches)
 
     def receive_file_results(self, generation, query, matches):
-        if generation == self.file_generation and not self.acting:
+        if (generation == self.file_generation and not self.acting
+                and self.pending_action is None):
             if query == self.search.get_text().strip():
                 self.file_query = query.casefold()
                 self.file_entries = matches
@@ -695,6 +766,7 @@ class RiceLauncher(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def on_search_changed(self, entry):
+        self.pending_action = None
         query = entry.get_text().strip()
         self.file_generation += 1
         if self.file_timer is not None:
@@ -745,6 +817,19 @@ class RiceLauncher(Gtk.Application):
         if self.acting:
             return
 
+        if entry["type"] == "confirmation_cancel":
+            self.pending_action = None
+            self.update_results(self.search.get_text())
+            return
+
+        if entry["type"] == "system_action" and entry["action_id"] != "lock":
+            self.show_action_confirmation(entry)
+            return
+
+        if entry["type"] == "confirmation_execute":
+            entry = entry["target"]
+            self.pending_action = None
+
         self.acting = True
         self.hold()
 
@@ -782,6 +867,20 @@ class RiceLauncher(Gtk.Application):
                     raise RuntimeError("GIO did not launch the application")
                 print("Application launched:", entry["name"], flush=True)
 
+            elif entry["type"] == "system_action":
+                cmd = entry["command"]
+                if entry["action_id"] == "clear-clipboard":
+                    subprocess.run(cmd, check=True, timeout=5)
+                    print("Clipboard history cleared", flush=True)
+                else:
+                    # Power actions can terminate the desktop/session.
+                    # Let them proceed independently after the launcher exits.
+                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                    print("System action requested:", entry["name"], flush=True)
+
             elif entry["type"] == "clipboard":
                 restore_clipboard(entry)
                 print("Clipboard item restored", flush=True)
@@ -803,7 +902,7 @@ class RiceLauncher(Gtk.Application):
                 )
                 print("Calculator result copied:", entry["result"], flush=True)
 
-            if entry["type"] not in ("calculator", "clipboard"):
+            if entry["type"] not in ("calculator", "clipboard", "system_action"):
                 record_selection(self.history, self.original_history, entry)
 
         except (subprocess.CalledProcessError, GLib.Error, RuntimeError) as error:
@@ -824,6 +923,9 @@ if __name__ == "__main__":
     elif len(sys.argv) >= 2 and sys.argv[1] == "--check-directories":
         for entry in get_top_level_paths():
             print(entry["label"])
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check-actions":
+        for entry in get_system_actions():
+            print(entry["name"], "->", " ".join(entry["command"]))
     elif len(sys.argv) >= 2 and sys.argv[1] == "--check-clipboard":
         rows = get_clipboard_entries()
         print(f"Clipboard previews available: {len(rows)}")

@@ -155,6 +155,7 @@ def record_selection(history, original_data, entry):
 # Only fixed, audited commands may run through the action provider.
 # Never pass user-supplied search text to a shell.
 SYSTEM_ACTIONS = (
+    ("Lock screen", "lock", ["hyprlock"]),
     ("Log out", "logout", ["uwsm", "stop"]),
     ("Suspend", "suspend", ["systemctl", "suspend"]),
     ("Reboot", "reboot", ["systemctl", "reboot"]),
@@ -168,7 +169,8 @@ def get_system_actions():
         {
             "type": "system_action",
             "name": name,
-            "label": f"{name} — System action (confirmation required)",
+            "label": (f"{name} — Lock now" if action_id == "lock"
+                      else f"{name} — System action (confirmation required)"),
             "action_id": action_id,
             "command": argv,
         }
@@ -528,6 +530,7 @@ def match_quality(entry, query):
         aliases = {
             "shutdown": ("shutdown", "power off", "poweroff"),
             "logout": ("logout", "sign out", "signout"),
+            "lock": ("lock", "lock screen", "screen lock"),
             "clear-clipboard": ("wipe clipboard", "clear clipboard", "clipboard clear"),
         }
         if any(query in alias for alias in aliases.get(entry["action_id"], ())):
@@ -819,7 +822,7 @@ class RiceLauncher(Gtk.Application):
             self.update_results(self.search.get_text())
             return
 
-        if entry["type"] == "system_action":
+        if entry["type"] == "system_action" and entry["action_id"] != "lock":
             self.show_action_confirmation(entry)
             return
 
