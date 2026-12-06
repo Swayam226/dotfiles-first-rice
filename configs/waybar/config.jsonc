@@ -42,7 +42,8 @@
     "format-wifi": "WiFi {signalStrength}%",
     "format-ethernet": "Ethernet",
     "format-disconnected": "Offline",
-    "tooltip-format": "{ifname}: {ipaddr}"
+    "tooltip-format": "{ifname}: {ipaddr}",
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Network"
   },
 
   "bluetooth": {

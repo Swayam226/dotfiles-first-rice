@@ -23,8 +23,8 @@ ShellRoot {
         visible: root.activePanel !== ""
         anchors { top: true; right: true }
         margins { top: 8; right: 12 }
-        implicitWidth: root.activePanel === "Bluetooth" ? 390 : 340
-        implicitHeight: root.activePanel === "Bluetooth" ? 420 : 220
+        implicitWidth: root.activePanel === "Network" ? 400 : root.activePanel === "Bluetooth" ? 390 : 340
+        implicitHeight: root.activePanel === "Network" ? 470 : root.activePanel === "Bluetooth" ? 420 : 220
         exclusiveZone: 0
         color: "transparent"
         WlrLayershell.layer: WlrLayer.Top
@@ -55,8 +55,16 @@ ShellRoot {
                 onCloseRequested: root.activePanel = ""
             }
 
+            NetworkPanel {
+                anchors.fill: parent
+                anchors.margins: 14
+                panelActive: root.activePanel === "Network" && popup.visible
+                visible: panelActive
+                onCloseRequested: root.activePanel = ""
+            }
+
             Column {
-                visible: root.activePanel !== "Bluetooth"
+                visible: root.activePanel !== "Bluetooth" && root.activePanel !== "Network"
                 anchors.centerIn: parent
                 spacing: 12
 
