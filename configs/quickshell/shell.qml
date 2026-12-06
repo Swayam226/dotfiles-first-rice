@@ -21,10 +21,10 @@ ShellRoot {
     PanelWindow {
         id: popup
         visible: root.activePanel !== ""
-        anchors { top: true; right: true }
+        anchors { top: true; right: root.activePanel !== "Calendar" }
         margins { top: 8; right: 12 }
-        implicitWidth: root.activePanel === "Audio" ? 400 : root.activePanel === "Power" ? 390 : root.activePanel === "Network" ? 400 : root.activePanel === "Bluetooth" ? 390 : 340
-        implicitHeight: root.activePanel === "Audio" ? 520 : root.activePanel === "Power" ? 470 : root.activePanel === "Network" ? 470 : root.activePanel === "Bluetooth" ? 420 : 220
+        implicitWidth: root.activePanel === "Calendar" ? 350 : root.activePanel === "Audio" ? 400 : root.activePanel === "Power" ? 390 : root.activePanel === "Network" ? 400 : root.activePanel === "Bluetooth" ? 390 : 340
+        implicitHeight: root.activePanel === "Calendar" ? 460 : root.activePanel === "Audio" ? 520 : root.activePanel === "Power" ? 470 : root.activePanel === "Network" ? 470 : root.activePanel === "Bluetooth" ? 420 : 220
         exclusiveZone: 0
         color: "transparent"
         WlrLayershell.layer: WlrLayer.Top
@@ -79,8 +79,16 @@ ShellRoot {
                 onCloseRequested: root.activePanel = ""
             }
 
+            CalendarPanel {
+                anchors.fill: parent
+                anchors.margins: 14
+                panelActive: root.activePanel === "Calendar" && popup.visible
+                visible: panelActive
+                onCloseRequested: root.activePanel = ""
+            }
+
             Column {
-                visible: root.activePanel !== "Bluetooth" && root.activePanel !== "Network" && root.activePanel !== "Power" && root.activePanel !== "Audio"
+                visible: root.activePanel !== "Bluetooth" && root.activePanel !== "Network" && root.activePanel !== "Power" && root.activePanel !== "Audio" && root.activePanel !== "Calendar"
                 anchors.centerIn: parent
                 spacing: 12
 
