@@ -65,7 +65,8 @@
   "pulseaudio": {
     "format": "VOL {volume}%",
     "format-muted": "VOL muted",
-    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Audio",
+    "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
   },
 
   "battery": {
