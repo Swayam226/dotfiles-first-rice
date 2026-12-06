@@ -21,10 +21,14 @@ ShellRoot {
     PanelWindow {
         id: popup
         visible: root.activePanel !== ""
-        anchors { top: true; right: root.activePanel !== "Calendar" }
-        margins { top: 8; right: 12 }
-        implicitWidth: root.activePanel === "Calendar" ? 350 : root.activePanel === "Audio" ? 400 : root.activePanel === "Power" ? 390 : root.activePanel === "Network" ? 400 : root.activePanel === "Bluetooth" ? 390 : 340
-        implicitHeight: root.activePanel === "Calendar" ? 460 : root.activePanel === "Audio" ? 520 : root.activePanel === "Power" ? 470 : root.activePanel === "Network" ? 470 : root.activePanel === "Bluetooth" ? 420 : 220
+        anchors {
+            top: true
+            left: root.activePanel === "Media"
+            right: root.activePanel !== "Calendar" && root.activePanel !== "Media"
+        }
+        margins { top: 8; right: 12; left: 12 }
+        implicitWidth: root.activePanel === "Resources" ? 420 : root.activePanel === "Media" ? 400 : root.activePanel === "Calendar" ? 350 : root.activePanel === "Audio" ? 400 : root.activePanel === "Power" ? 390 : root.activePanel === "Network" ? 400 : root.activePanel === "Bluetooth" ? 390 : 340
+        implicitHeight: root.activePanel === "Resources" ? 640 : root.activePanel === "Media" ? 450 : root.activePanel === "Calendar" ? 460 : root.activePanel === "Audio" ? 520 : root.activePanel === "Power" ? 470 : root.activePanel === "Network" ? 470 : root.activePanel === "Bluetooth" ? 420 : 220
         exclusiveZone: 0
         color: "transparent"
         WlrLayershell.layer: WlrLayer.Top
@@ -87,8 +91,24 @@ ShellRoot {
                 onCloseRequested: root.activePanel = ""
             }
 
+            MediaPanel {
+                anchors.fill: parent
+                anchors.margins: 14
+                panelActive: root.activePanel === "Media" && popup.visible
+                visible: panelActive
+                onCloseRequested: root.activePanel = ""
+            }
+
+            ResourcePanel {
+                anchors.fill: parent
+                anchors.margins: 14
+                panelActive: root.activePanel === "Resources" && popup.visible
+                visible: panelActive
+                onCloseRequested: root.activePanel = ""
+            }
+
             Column {
-                visible: root.activePanel !== "Bluetooth" && root.activePanel !== "Network" && root.activePanel !== "Power" && root.activePanel !== "Audio" && root.activePanel !== "Calendar"
+                visible: root.activePanel !== "Bluetooth" && root.activePanel !== "Network" && root.activePanel !== "Power" && root.activePanel !== "Audio" && root.activePanel !== "Calendar" && root.activePanel !== "Media" && root.activePanel !== "Resources"
                 anchors.centerIn: parent
                 spacing: 12
 

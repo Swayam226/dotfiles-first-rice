@@ -4,7 +4,7 @@
   "height": 32,
   "spacing": 4,
 
-  "modules-left": ["hyprland/workspaces"],
+  "modules-left": ["hyprland/workspaces", "mpris"],
   "modules-center": ["clock"],
   "modules-right": ["custom/notification", "cpu", "memory", "network", "bluetooth", "pulseaudio", "battery", "tray"],
 
@@ -12,6 +12,19 @@
     "format": "{name}",
     "on-click": "activate",
     "sort-by-number": true
+  },
+
+  "mpris": {
+    "format": "{status_icon} {title}",
+    "format-paused": "{status_icon} {title}",
+    "max-length": 32,
+    "status-icons": {
+      "playing": "▶",
+      "paused": "Ⅱ",
+      "stopped": "■"
+    },
+    "tooltip-format": "{player}: {artist} - {title}",
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Media"
   },
 
   "clock": {
@@ -30,11 +43,13 @@
   },
 
   "cpu": {
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Resources",
     "format": "CPU {usage}%",
     "interval": 5
   },
 
   "memory": {
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Resources",
     "format": "RAM {}%",
     "interval": 5
   },
