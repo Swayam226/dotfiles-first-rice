@@ -48,7 +48,8 @@
   "bluetooth": {
     "format": "BT {status}",
     "format-connected": "BT {num_connections}",
-    "format-disabled": "BT off"
+    "format-disabled": "BT off",
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Bluetooth"
   },
 
   "power-profiles-daemon": {

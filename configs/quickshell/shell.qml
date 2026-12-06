@@ -1,0 +1,106 @@
+import Quickshell
+import Quickshell.Io
+import Quickshell.Hyprland
+import Quickshell.Wayland
+import QtQuick
+
+ShellRoot {
+    id: root
+
+    property string activePanel: ""
+
+    function togglePanel(name) {
+        activePanel = activePanel === name ? "" : name
+    }
+
+    IpcHandler {
+        target: "widgets"
+
+        function toggle(name: string): void {
+            root.togglePanel(name)
+        }
+
+        function close(): void {
+            root.activePanel = ""
+        }
+    }
+
+    PanelWindow {
+        id: popup
+
+        visible: root.activePanel !== ""
+
+        anchors {
+            top: true
+            right: true
+        }
+
+        margins {
+            top: 8
+            right: 12
+        }
+
+        implicitWidth: 340
+        implicitHeight: 220
+        exclusiveZone: 0
+        color: "transparent"
+
+        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+        WlrLayershell.namespace: "rice-widgets"
+
+        HyprlandFocusGrab {
+            windows: [popup]
+            active: popup.visible
+
+            onCleared: root.activePanel = ""
+        }
+
+        Rectangle {
+            id: content
+
+            anchors.fill: parent
+            color: "#1e1e2e"
+            radius: 10
+            border.color: "#45475a"
+            border.width: 1
+
+            focus: true
+
+            Keys.onEscapePressed: root.activePanel = ""
+
+            Column {
+                anchors.centerIn: parent
+                spacing: 12
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: root.activePanel
+                    color: "#cba6f7"
+                    font.family: "Inter"
+                    font.pixelSize: 22
+                    font.bold: true
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Interactive panel ready"
+                    color: "#cdd6f4"
+                    font.pixelSize: 14
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Press Escape or click outside to close"
+                    color: "#a6adc8"
+                    font.pixelSize: 11
+                }
+            }
+        }
+
+        onVisibleChanged: {
+            if (visible)
+                content.forceActiveFocus()
+        }
+    }
+}

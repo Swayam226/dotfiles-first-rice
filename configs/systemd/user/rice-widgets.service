@@ -1,0 +1,18 @@
+[Unit]
+Description=Rice Interactive Desktop Widgets
+PartOf=graphical-session.target
+Requisite=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=XDG_CURRENT_DESKTOP=Hyprland
+ConditionEnvironment=WAYLAND_DISPLAY
+StartLimitIntervalSec=30
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/qs -c rice-widgets
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
