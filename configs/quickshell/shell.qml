@@ -6,7 +6,6 @@ import QtQuick
 
 ShellRoot {
     id: root
-
     property string activePanel: ""
 
     function togglePanel(name) {
@@ -15,36 +14,19 @@ ShellRoot {
 
     IpcHandler {
         target: "widgets"
-
-        function toggle(name: string): void {
-            root.togglePanel(name)
-        }
-
-        function close(): void {
-            root.activePanel = ""
-        }
+        function toggle(name: string): void { root.togglePanel(name) }
+        function close(): void { root.activePanel = "" }
     }
 
     PanelWindow {
         id: popup
-
         visible: root.activePanel !== ""
-
-        anchors {
-            top: true
-            right: true
-        }
-
-        margins {
-            top: 8
-            right: 12
-        }
-
-        implicitWidth: 340
-        implicitHeight: 220
+        anchors { top: true; right: true }
+        margins { top: 8; right: 12 }
+        implicitWidth: root.activePanel === "Bluetooth" ? 390 : 340
+        implicitHeight: root.activePanel === "Bluetooth" ? 420 : 220
         exclusiveZone: 0
         color: "transparent"
-
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
         WlrLayershell.namespace: "rice-widgets"
@@ -52,24 +34,29 @@ ShellRoot {
         HyprlandFocusGrab {
             windows: [popup]
             active: popup.visible
-
             onCleared: root.activePanel = ""
         }
 
         Rectangle {
             id: content
-
             anchors.fill: parent
             color: "#1e1e2e"
             radius: 10
             border.color: "#45475a"
             border.width: 1
-
             focus: true
-
             Keys.onEscapePressed: root.activePanel = ""
 
+            BluetoothPanel {
+                anchors.fill: parent
+                anchors.margins: 14
+                panelActive: root.activePanel === "Bluetooth" && popup.visible
+                visible: panelActive
+                onCloseRequested: root.activePanel = ""
+            }
+
             Column {
+                visible: root.activePanel !== "Bluetooth"
                 anchors.centerIn: parent
                 spacing: 12
 
@@ -98,9 +85,6 @@ ShellRoot {
             }
         }
 
-        onVisibleChanged: {
-            if (visible)
-                content.forceActiveFocus()
-        }
+        onVisibleChanged: if (visible) content.forceActiveFocus()
     }
 }
