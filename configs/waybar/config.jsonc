@@ -3,17 +3,28 @@
   "position": "top",
   "height": 32,
   "spacing": 4,
-
-  "modules-left": ["hyprland/workspaces", "mpris"],
-  "modules-center": ["clock"],
-  "modules-right": ["custom/notification", "cpu", "memory", "network", "bluetooth", "pulseaudio", "battery", "tray"],
-
+  "modules-left": [
+    "hyprland/workspaces",
+    "mpris"
+  ],
+  "modules-center": [
+    "clock"
+  ],
+  "modules-right": [
+    "custom/notification",
+    "cpu",
+    "memory",
+    "network",
+    "bluetooth",
+    "pulseaudio",
+    "battery",
+    "tray"
+  ],
   "hyprland/workspaces": {
     "format": "{name}",
     "on-click": "activate",
     "sort-by-number": true
   },
-
   "mpris": {
     "format": "{status_icon} {title}",
     "format-paused": "{status_icon} {title}",
@@ -26,14 +37,12 @@
     "tooltip-format": "{player}: {artist} - {title}",
     "on-click": "qs -c rice-widgets ipc call widgets toggle Media"
   },
-
   "clock": {
     "format": "{:%a %d %b  %H:%M}",
     "tooltip-format": "{:%A, %d %B %Y}",
     "on-click": "qs -c rice-widgets ipc call widgets toggle Calendar"
   },
-
-    "custom/notification": {
+  "custom/notification": {
     "format": "NOTIF {0}",
     "return-type": "json",
     "exec": "swaync-client -swb",
@@ -41,19 +50,16 @@
     "on-click-right": "swaync-client -d -sw",
     "tooltip": true
   },
-
   "cpu": {
     "on-click": "qs -c rice-widgets ipc call widgets toggle Resources",
     "format": "CPU {usage}%",
     "interval": 5
   },
-
   "memory": {
     "on-click": "qs -c rice-widgets ipc call widgets toggle Resources",
     "format": "RAM {}%",
     "interval": 5
   },
-
   "network": {
     "format-wifi": "WiFi {signalStrength}%",
     "format-ethernet": "Ethernet",
@@ -61,30 +67,18 @@
     "tooltip-format": "{ifname}: {ipaddr}",
     "on-click": "qs -c rice-widgets ipc call widgets toggle Network"
   },
-
   "bluetooth": {
     "format": "BT {status}",
     "format-connected": "BT {num_connections}",
     "format-disabled": "BT off",
     "on-click": "qs -c rice-widgets ipc call widgets toggle Bluetooth"
   },
-
-  "custom/power-profiles-daemon": {
-    "format": "PWR {}",
-    "exec": "python3 $HOME/Projects/first-ever-rice/configs/waybar/power-profile.py",
-    "return-type": "json",
-    "restart-interval": 3,
-    "exec-on-event": false,
-    "on-click": "qs -c rice-widgets ipc call widgets toggle Power"
-  },
-
   "pulseaudio": {
     "format": "VOL {volume}%",
     "format-muted": "VOL muted",
     "on-click": "qs -c rice-widgets ipc call widgets toggle Audio",
     "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
   },
-
   "battery": {
     "format": "BAT {capacity}%",
     "format-charging": "BAT {capacity}% +",
@@ -92,8 +86,12 @@
     "on-click": "qs -c rice-widgets ipc call widgets toggle Power",
     "interval": 10
   },
-
   "tray": {
-    "spacing": 8
+    "spacing": 8,
+    "ignore-list": [
+      "nm-applet",
+      "nm_applet",
+      "blueman"
+    ]
   }
 }
