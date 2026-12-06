@@ -6,7 +6,7 @@
 
   "modules-left": ["hyprland/workspaces"],
   "modules-center": ["clock"],
-  "modules-right": ["custom/notification", "cpu", "memory", "network", "bluetooth", "power-profiles-daemon",  "pulseaudio", "battery", "tray"],
+  "modules-right": ["custom/notification", "cpu", "memory", "network", "bluetooth", "pulseaudio", "battery", "tray"],
 
   "hyprland/workspaces": {
     "format": "{name}",
@@ -53,9 +53,13 @@
     "on-click": "qs -c rice-widgets ipc call widgets toggle Bluetooth"
   },
 
-  "power-profiles-daemon": {
-    "format": "PWR {profile}",
-    "tooltip-format": "Power profile: {profile}"
+  "custom/power-profiles-daemon": {
+    "format": "PWR {}",
+    "exec": "python3 $HOME/Projects/first-ever-rice/configs/waybar/power-profile.py",
+    "return-type": "json",
+    "restart-interval": 3,
+    "exec-on-event": false,
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Power"
   },
 
   "pulseaudio": {
@@ -68,6 +72,7 @@
     "format": "BAT {capacity}%",
     "format-charging": "BAT {capacity}% +",
     "format-plugged": "BAT {capacity}% AC",
+    "on-click": "qs -c rice-widgets ipc call widgets toggle Power",
     "interval": 10
   },
 
