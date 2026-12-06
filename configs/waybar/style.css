@@ -1,36 +1,284 @@
+/* ==================================================
+   First Ever Rice
+   Catppuccin Mocha — Waybar
+   ================================================== */
+
+@define-color base       #1e1e2e;
+@define-color mantle     #181825;
+@define-color crust      #11111b;
+
+@define-color surface0   #313244;
+@define-color surface1   #45475a;
+@define-color surface2   #585b70;
+
+@define-color text       #cdd6f4;
+@define-color subtext    #a6adc8;
+@define-color overlay    #6c7086;
+
+@define-color mauve      #cba6f7;
+@define-color blue       #89b4fa;
+@define-color green      #a6e3a1;
+@define-color yellow     #f9e2af;
+@define-color red        #f38ba8;
+
+
+/* Global typography */
+
 * {
-    font-family: Inter;
-    font-size: 14px;
-    font-weight: 600;
+    font-family: "JetBrainsMono Nerd Font Mono",
+                 "JetBrainsMono NFM",
+                 "Font Awesome 7 Free",
+                 "Font Awesome 7 Brands",
+                 monospace;
+
+    font-size: 13px;
+    font-weight: 500;
+
+    min-height: 0;
+
+    border: none;
+    border-radius: 0;
+
+    padding: 0;
+    margin: 0;
 }
 
+
+/* Main bar */
+
 window#waybar {
-    background: #20242c;
-    color: #d3d9e2;
+    background-color: @mantle;
+    color: @text;
+
+    border-bottom: 1px solid @surface0;
+}
+
+
+/* Module groups */
+
+.modules-left {
+    margin-left: 8px;
+}
+
+.modules-right {
+    margin-right: 8px;
+}
+
+
+/* Workspaces */
+
+#workspaces {
+    margin: 3px 5px 3px 0;
 }
 
 #workspaces button {
-    padding: 0 10px;
-    color: #8793a5;
-    border: none;
-    border-radius: 0;
-    background: transparent;
+    min-width: 24px;
+
+    margin: 0 2px;
+    padding: 0 3px;
+
+    border-radius: 5px;
+
+    background-color: transparent;
+    color: @subtext;
+
+    box-shadow: none;
+    text-shadow: none;
+
+    transition: background-color 150ms ease,
+                color 150ms ease;
+}
+
+#workspaces button.empty {
+    color: @overlay;
+}
+
+#workspaces button:hover {
+    background-color: @surface0;
+    color: @text;
+
+    box-shadow: none;
 }
 
 #workspaces button.active {
-    color: #ffffff;
-    background: #384251;
+    background-color: @mauve;
+    color: @crust;
+
+    font-weight: 500;
 }
 
+#workspaces button.urgent {
+    background-color: @red;
+    color: @crust;
+}
+
+
+/* Common interactive modules */
+
+#mpris,
 #clock,
 #custom-notification,
 #cpu,
 #memory,
 #network,
 #bluetooth,
-#power-profiles-daemon,
 #pulseaudio,
 #battery,
 #tray {
-    padding: 0 10px;
+    margin: 3px 0;
+    padding: 0 9px;
+
+    border-radius: 5px;
+
+    color: @text;
+    background-color: transparent;
+
+    transition: background-color 150ms ease,
+                color 150ms ease;
+}
+
+#mpris:hover,
+#clock:hover,
+#custom-notification:hover,
+#cpu:hover,
+#memory:hover,
+#network:hover,
+#bluetooth:hover,
+#pulseaudio:hover,
+#battery:hover {
+    background-color: @surface1;
+    color: @text;
+}
+
+
+/* Media */
+
+#mpris {
+    color: @subtext;
+    margin-left: 5px;
+}
+
+#mpris.playing {
+    color: @text;
+}
+
+#mpris.paused {
+    color: @overlay;
+}
+
+
+/* Center clock */
+
+#clock {
+    background-color: @surface0;
+
+    padding: 0 14px;
+
+    font-weight: 600;
+    color: @text;
+}
+
+#clock:hover {
+    color: @mauve;
+}
+
+
+/* System statistics */
+
+#cpu,
+#memory {
+    color: @subtext;
+}
+
+
+/* Network */
+
+#network.disconnected {
+    color: @red;
+}
+
+#network.disabled {
+    color: @overlay;
+}
+
+
+/* Bluetooth */
+
+#bluetooth.disabled,
+#bluetooth.off {
+    color: @overlay;
+}
+
+
+/* Audio */
+
+#pulseaudio.muted {
+    color: @overlay;
+}
+
+
+/* Battery */
+
+#battery.charging,
+#battery.plugged {
+    color: @green;
+}
+
+#battery.warning:not(.charging):not(.plugged) {
+    color: @yellow;
+}
+
+#battery.critical:not(.charging):not(.plugged) {
+    color: @red;
+}
+
+
+/* System tray */
+
+#tray {
+    padding: 0 7px;
+}
+
+#tray > .passive {
+    -gtk-icon-effect: dim;
+}
+
+#tray > .needs-attention {
+    -gtk-icon-effect: highlight;
+}
+
+
+/* Tooltips */
+
+tooltip {
+    background-color: @base;
+
+    border: 1px solid @surface1;
+    border-radius: 8px;
+
+    padding: 6px;
+}
+
+tooltip label {
+    color: @text;
+    padding: 4px;
+}
+
+/* Workspace hover refinement */
+
+#workspaces button {
+    background-image: none;
+    font-weight: 500;
+}
+
+#workspaces button.active:hover {
+    background-color: #dcc0fa;
+    background-image: none;
+    color: @crust;
+    box-shadow: none;
+}
+
+#workspaces button.urgent:hover {
+    background-color: @red;
+    color: @crust;
 }
