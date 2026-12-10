@@ -24,6 +24,30 @@ case "${1:-area}" in
             exit 1
         }
         ;;
+    window)
+        geometry=$(hyprctl -j activewindow | python3 -c '
+import json
+import sys
+
+window = json.load(sys.stdin)
+
+if not window.get("at") or not window.get("size"):
+    sys.exit(1)
+
+x, y = window["at"]
+w, h = window["size"]
+
+if w <= 0 or h <= 0:
+    sys.exit(1)
+
+print(f"{x},{y} {w}x{h}")
+        ') || exit 0
+
+        grim -g "$geometry" "$file" || {
+            rm -f "$file"
+            exit 1
+        }
+        ;;
     *)
         exit 1
         ;;

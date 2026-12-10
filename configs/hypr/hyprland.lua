@@ -433,4 +433,5 @@ do
     hl.bind("Print", hl.dsp.exec_cmd(screenshot .. " screen"))
 
     hl.bind("SHIFT + Print", hl.dsp.exec_cmd(screenshot .. " area"))
+    hl.bind("CTRL + Print", hl.dsp.exec_cmd(screenshot .. " window"))
 end
