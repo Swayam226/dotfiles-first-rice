@@ -424,3 +424,13 @@ hl.window_rule({
 
 -- Compositor appearance
 dofile(os.getenv("HOME") .. "/.config/hypr/appearance.lua")
+
+-- Screenshot utility
+do
+    local screenshot = os.getenv("HOME") ..
+        "/Projects/first-ever-rice/scripts/rice-screenshot"
+
+    hl.bind("Print", hl.dsp.exec_cmd(screenshot .. " screen"))
+
+    hl.bind("SHIFT + Print", hl.dsp.exec_cmd(screenshot .. " area"))
+end

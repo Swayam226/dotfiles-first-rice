@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+directory="$HOME/Pictures/Screenshots"
+mkdir -p "$directory"
+
+file="$directory/Screenshot_$(date +'%Y-%m-%d_%H-%M-%S_%N').png"
+
+case "${1:-area}" in
+    screen)
+        grim "$file" || {
+            rm -f "$file"
+            exit 1
+        }
+        ;;
+    area)
+        geometry=$(slurp -b '#11111b88' -c '#cba6f7ff') || exit 0
+
+        [[ -n "$geometry" ]] || exit 0
+
+        grim -g "$geometry" "$file" || {
+            rm -f "$file"
+            exit 1
+        }
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+
+wl-copy --type image/png < "$file"
+
+notify-send \
+    -a "Screenshot" \
+    -i "$file" \
+    "Screenshot captured" \
+    "Saved and copied to clipboard." || true
